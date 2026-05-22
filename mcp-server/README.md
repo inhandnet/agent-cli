@@ -32,26 +32,25 @@ Platform notes:
 
 ## Quick Start
 
-The fastest setup path is to configure devices inline with `--device` and let the server manage runtime SSH material under `~/.agent-cli-mcp/`.
+The fastest setup path is to configure devices inline with `--device` and let the server manage runtime SSH material under `~/.agent-mcp/`.
 
 Each `--device` value uses this format:
 
 ```text
-name=<id>,host=<host>,pass=<password>[,buser=<user>][,user=<user>][,port=<port>]
+name=<id>,device_ip=<ip>,pass=<password>[,user=<web_user>][,port=<port>]
 ```
 
 Field meanings:
 
 - `name`: required logical device id used as `device_id` in MCP tool calls
-- `host`: required device address
-- `pass`: required bootstrap password
-- `buser`: optional bootstrap SSH username, defaults to `adm`
-- `user`: optional runtime SSH username, defaults to `agent`
+- `device_ip`: required device IP address
+- `pass`: required web admin password (used once to install the SSH key)
+- `user`: optional web admin username, defaults to `adm`
 - `port`: optional SSH port, defaults to `22`
 
 Repeat `--device` to configure multiple devices. On first run, the server will:
 
-1. Create per-device SSH key directories under `~/.agent-cli-mcp/keys/`
+1. Create per-device SSH key directories under `~/.agent-mcp/keys/`
 2. Generate ed25519 keys with `ssh-keygen`
 3. Fetch host keys with `ssh-keyscan`
 4. Send `mcp key ensure <public_key>` over the bootstrap SSH session
@@ -65,26 +64,26 @@ Run directly from a Git checkout:
 
 ```bash
 python3 mcp-server/server.py \
-  --device name=lab-ir624,host=192.0.2.10,pass=replace-me
+  --device name=lab-ir624,device_ip=192.0.2.10,pass=replace-me
 ```
 
 Run as an installed tool:
 
 ```bash
-agent-cli-mcp \
-  --device name=lab-ir624,host=192.0.2.10,pass=replace-me
+agent-mcp \
+  --device name=lab-ir624,device_ip=192.0.2.10,pass=replace-me
 ```
 
 Install the repository's bundled skill assets into the default `~/.claude/skills` location:
 
 ```bash
-agent-cli-skills install
+agent-cli-skills
 ```
 
 Run the installer through `uvx` after publishing the repository:
 
 ```bash
-uvx --from git+https://github.com/inhandnet/agent-cli agent-cli-skills install
+uvx --from git+https://github.com/inhandnet/agent-cli agent-cli-claude-skills
 ```
 
 Use `--dest /path/to/skills` to copy the bundled skills into a different directory.
@@ -92,23 +91,28 @@ Use `--dest /path/to/skills` to copy the bundled skills into a different directo
 Force takeover of an existing device lease:
 
 ```bash
-agent-cli-mcp \
-  --device name=lab-ir624,host=192.0.2.10,pass=replace-me \
+agent-mcp \
+  --device name=lab-ir624,device_ip=192.0.2.10,pass=replace-me \
   --takeover
 ```
 
 ## Bundled Skills
 
-The published package currently ships one bundled skill:
+The published package currently ships these bundled skills:
 
-- `device-diagnostics`
+- `agent-cli-config`
+- `agent-cli-device-diagnostics`
+- `agent-cli-inspect`
+- `agent-cli-operate`
+- `agent-cli-shared`
 
 Install behavior:
 
-- `agent-cli-skills install` copies all bundled skills into `~/.claude/skills` by default
-- `agent-cli-skills install --dest /path/to/skills` overrides the destination directory
+- `agent-cli-skills` copies all bundled skills into `~/.claude/skills` by default
+- `agent-cli-claude-skills` is a direct alias for one-command `uvx` installs into Claude Code
+- `agent-cli-skills --dest /path/to/skills` overrides the destination directory
 - if the target already contains a same-named skill directory, the installer fails and does not overwrite it
-- installing skills is separate from configuring the MCP server; `agent-cli-mcp` still needs to be added to Claude Code or `.mcp.json` independently
+- installing skills is separate from configuring the MCP server; `agent-mcp` still needs to be added to Claude Code or `.mcp.json` independently
 
 ## Configure In Claude Code
 
@@ -125,14 +129,14 @@ Once this repository is on GitHub, Claude Code can launch it directly via `uvx` 
 ```json
 {
   "mcpServers": {
-    "agent-cli": {
+    "agent-mcp": {
       "command": "uvx",
       "args": [
         "--from",
         "git+https://github.com/inhandnet/agent-cli",
-        "agent-cli-mcp",
+        "agent-mcp",
         "--device",
-        "name=lab-ir624,host=192.0.2.10,pass=replace-me"
+        "name=lab-ir624,device_ip=192.0.2.10,pass=replace-me"
       ],
       "env": {
         "PYTHONUNBUFFERED": "1"
@@ -147,16 +151,16 @@ Add more devices by repeating the pair:
 ```json
 {
   "mcpServers": {
-    "agent-cli": {
+    "agent-mcp": {
       "command": "uvx",
       "args": [
         "--from",
         "git+https://github.com/inhandnet/agent-cli",
-        "agent-cli-mcp",
+        "agent-mcp",
         "--device",
-        "name=lab-a,host=192.0.2.10,pass=replace-me",
+        "name=lab-a,device_ip=192.0.2.10,pass=replace-me",
         "--device",
-        "name=lab-b,host=192.0.2.11,pass=replace-me,buser=ops,port=2222"
+        "name=lab-b,device_ip=192.0.2.11,pass=replace-me,user=ops,port=2222"
       ]
     }
   }
@@ -174,9 +178,9 @@ Notes:
 Use this when you want Claude Code to create `.mcp.json` for you:
 
 ```bash
-claude mcp add --transport stdio --scope project agent-cli -- \
-  uvx --from git+https://github.com/inhandnet/agent-cli agent-cli-mcp \
-  --device name=lab-ir624,host=192.0.2.10,pass=replace-me
+claude mcp add --transport stdio --scope project agent-mcp -- \
+  uvx --from git+https://github.com/inhandnet/agent-cli agent-mcp \
+  --device name=lab-ir624,device_ip=192.0.2.10,pass=replace-me
 ```
 
 `--scope project` stores the configuration in the current project's `.mcp.json`. Use `--scope local` or `--scope user` if you want a different scope.
@@ -206,9 +210,9 @@ Start from `config/config.json.example`:
 {
   "devices": {
     "lab-ir624": {
-      "host": "192.0.2.10",
-      "bootstrap_user": "adm",
-      "bootstrap_password": "replace-me"
+      "device_ip": "192.0.2.10",
+      "user": "adm",
+      "pass": "replace-me"
     }
   }
 }
@@ -217,12 +221,12 @@ Start from `config/config.json.example`:
 Then run:
 
 ```bash
-agent-cli-mcp --config /path/to/devices.json
+agent-mcp --config /path/to/devices.json
 ```
 
 Notes:
 
-- The config JSON may contain secrets such as `bootstrap_password`, so it must be readable only by the current user: `chmod 600 /path/to/devices.json`.
+- The config JSON may contain secrets such as `pass`, so it must be readable only by the current user: `chmod 600 /path/to/devices.json`.
 - Relative paths are resolved relative to the config file location.
 - `known_hosts_file` must already exist when you use manual key configuration.
 - `identity_file` and its `.pub` counterpart must already exist when you do not use auto-generated keys.
@@ -247,6 +251,7 @@ reboot
 
 The `status` MCP tool forwards to remote `status` when `subcommand` is omitted, or to `status <subcommand>` when it is provided.
 The `config` MCP tool forwards to remote `config list`, `config get ...`, and `config set ...`.
+The `upgrade` MCP tool uses structured arguments instead of a free-form `subcommand`.
 
 Example `status` call:
 
@@ -318,9 +323,24 @@ Example `upgrade` call:
 ```json
 {
   "device_id": "lab-ir624",
-  "subcommand": "--url https://example.invalid/fw.bin"
+  "source_type": "url",
+  "url": "https://example.invalid/fw.bin"
 }
 ```
+
+Upgrade with a local file on the machine running the MCP server:
+
+```json
+{
+  "device_id": "lab-ir624",
+  "source_type": "file",
+  "file_path": "/tmp/fw.bin"
+}
+```
+
+When `source_type` is `file`, the MCP server validates the local file, uploads it to the device API, and then triggers the upgrade. Use `source_type: "url"` when the device should download the firmware itself.
+
+`upgrade` does not expose a separate status call. A successful return means the device accepted and ran the current upgrade request; confirm the final firmware version after the device reconnects with `status basic`.
 
 Example `reboot` call:
 
