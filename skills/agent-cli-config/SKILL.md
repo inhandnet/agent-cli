@@ -128,6 +128,7 @@ Read `cascade_operations` from `schema <root> --validation` output. Process by o
 - Run `config set <root> <json_payload>`.
 - Only use a root key (e.g., `system`), never a nested key.
 - The command performs built-in preflight validation; treat any failure as a hard stop.
+- If the device refuses it with `error.code` `"5"` (`Confirmation Required`), that is not a failure: follow [error-recovery.md](../agent-cli-shared/references/error-recovery.md) section 8 (show the consequence, confirm with the token only after the user agrees).
 
 ---
 

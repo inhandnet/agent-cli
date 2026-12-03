@@ -57,6 +57,16 @@ or:
 {"source_type":"file","file_path":"/tmp/fw.bin"}
 ```
 
+## Confirming a Refused Command
+
+The `config`, `tool`, `reboot`, and `upgrade` tools take an optional `confirm` string. Use it only when the device refused a call with `error.code` `"5"` (`Confirmation Required`), and only after the user agreed to `error.details.consequence`: call the same tool with the same arguments plus `"confirm"` set to `error.details.confirm.token`.
+
+```json
+{"device_id":"lab-a","subcommand":"set system {\"hostname\":\"edge-a\"}","confirm":"<token>"}
+```
+
+See [error-recovery.md](error-recovery.md) section 8. `confirm` is refused for `upgrade` with `source_type` `file`.
+
 ## Fixed Resources
 
 When the MCP environment exposes fixed read-only resource URIs, use them as cheap discovery entry points:

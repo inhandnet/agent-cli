@@ -33,7 +33,10 @@ Common options from the CLI help:
 --timeout-sec <sec>
 --takeover
 --overwrite
+--confirm <token>
 ```
+
+`--confirm <token>` (for `config`, `tool`, `reboot`, and `upgrade`) is only for confirming a command the device refused with exit code `5`: add it to the whole first invocation, keeping its other global options (`--config`, `--device`, `--device-id`, ...) so that the same device gets it, with the `error.details.confirm.token` it returned, after the user agreed to `error.details.consequence`. See [error-recovery.md](error-recovery.md) section 8.
 
 Inline device specs use:
 

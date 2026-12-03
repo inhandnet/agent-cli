@@ -78,7 +78,7 @@ class FakeBridge(object):
             raise self.binding_error
         self.bound_devices.append(device_id)
 
-    def execute(self, device_id, verb=None, target=None, args=None, timeout_sec=None, command=None):
+    def execute(self, device_id, verb=None, target=None, args=None, timeout_sec=None, command=None, confirm_token=None):
         call = {
             "device_id": device_id,
             "verb": verb,
@@ -86,6 +86,7 @@ class FakeBridge(object):
             "args": args,
             "timeout_sec": timeout_sec,
             "command": command or "{0} {1}".format(verb, target),
+            "confirm_token": confirm_token,
         }
         self.calls.append(call)
         if self.responder is not None:
@@ -368,6 +369,161 @@ class ExternalCliMCPServerTest(unittest.TestCase):
         self.assertEqual(self.bridge.calls[0]["command"], "status basic")
         self.assertNotIn("isError", response["result"])
         self.assertEqual(response["result"]["structuredContent"]["data"], {})
+
+    # ---- two-step write confirmation (device 428, error code "5")
+
+    def _call(self, name, arguments, request_id=2):
+        return self.server.process_message(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            }
+        )
+
+    def test_confirm_argument_prefixes_the_device_command(self):
+        self._initialize_server()
+        self._call("config", {"subcommand": 'set system {"hostname":"x"}', "confirm": "arc5Fx-SRII_69.fj"})
+        self._call("reboot", {"confirm": "tok"}, request_id=3)
+        self._call("upgrade", {"source_type": "url", "url": "https://example.com/fw.bin", "confirm": "tok"}, request_id=4)
+
+        self.assertEqual(
+            [(call["command"], call["confirm_token"]) for call in self.bridge.calls],
+            [
+                ('config set system {"hostname":"x"}', "arc5Fx-SRII_69.fj"),
+                ("reboot", "tok"),
+                ("upgrade --url https://example.com/fw.bin", "tok"),
+            ],
+        )
+
+    def test_without_confirm_argument_the_command_is_unchanged(self):
+        self._initialize_server()
+        self._call("config", {"subcommand": 'set system {"hostname":"x"}'})
+        self.assertEqual(self.bridge.calls[0]["command"], 'config set system {"hostname":"x"}')
+
+    def test_confirm_argument_rejects_a_token_that_would_change_the_command(self):
+        self._initialize_server()
+        for token in ("a b", "tok;reboot", "tok\nreboot", 5, "x" * 33):
+            response = self._call("reboot", {"confirm": token})
+            self.assertIn("error", response, token)
+        self.assertEqual(self.bridge.calls, [])
+
+    def test_confirm_argument_is_refused_for_upgrade_file(self):
+        self._initialize_server()
+        response = self._call("upgrade", {"source_type": "file", "file_path": "fw.bin", "confirm": "tok"})
+        self.assertIn("error", response)
+        self.assertIn("`source_type` `file`", response["error"]["message"])
+        self.assertEqual(self.bridge.calls, [])
+
+    def test_confirmation_required_keeps_the_device_details(self):
+        details = {
+            "status": 428,
+            "roots": ["system"],
+            "consequence": "These roots carry the network ...",
+            "confirm": {"token": "arc5FxFSRII69fjztBxd6ZrXcdOTnrPo", "expires_in": 300},
+            "next": "... with --confirm arc5FxFSRII69fjztBxd6ZrXcdOTnrPo in front of it ...",
+        }
+
+        def responder(call):
+            return {
+                "device_id": call["device_id"],
+                "command": call["command"],
+                "ok": False,
+                "ssh_exit_code": 5,
+                "response": None,
+                "stderr": None,
+                "error": {"kind": "device_cli_error", "code": "5", "message": "Confirmation Required", "details": details},
+            }
+
+        self.bridge.responder = responder
+        self._initialize_server()
+        response = self._call("config", {"subcommand": 'set system {"hostname":"x"}'})
+
+        self.assertTrue(response["result"]["isError"])
+        error = response["result"]["structuredContent"]["error"]
+        self.assertEqual(error["code"], "5")
+        self.assertEqual(error["details"]["confirm"], details["confirm"])
+        self.assertEqual(error["details"]["consequence"], details["consequence"])
+        # the device's own wording is for its command line; over MCP it names the argument
+        self.assertIn('"confirm": "arc5FxFSRII69fjztBxd6ZrXcdOTnrPo"', error["details"]["next"])
+        self.assertNotIn("in front of it", error["details"]["next"])
+
+    # the device's own wording (agent_cli/command_registry.c)
+    DEVICE_NEXT_TOKEN = (
+        "Tell the user what consequence says. Only if the user agrees, run the same command again, "
+        "as it is, with --confirm tok in front of it, within expires_in seconds."
+    )
+    DEVICE_NEXT_STAGED_NO_TOKEN = (
+        "The token given was not taken, and the file it was for may have changed since. Run the same "
+        "command again without --confirm, so that the file is uploaded again, and tell the user what "
+        "consequence says."
+    )
+
+    def _confirmation_outcome(self, confirm, next_text, code="5"):
+        return {
+            "device_id": "device-a",
+            "command": "x",
+            "ok": False,
+            "ssh_exit_code": 5,
+            "response": None,
+            "stderr": None,
+            "error": {"kind": "device_cli_error", "code": code, "message": "m",
+                      "details": {"consequence": "c", "confirm": confirm, "next": next_text}},
+        }
+
+    def test_next_names_the_confirm_argument_and_keeps_the_device_wording(self):
+        staged_next = self.DEVICE_NEXT_TOKEN + " The file uploaded just now is the one written, whatever the command then names."
+        out = self.server._for_mcp_confirmation(self._confirmation_outcome({"token": "tok", "staged": True}, staged_next))
+        nxt = out["error"]["details"]["next"]
+        self.assertIn('with "confirm": "tok" added to the very same arguments', nxt)
+        self.assertNotIn("--confirm", nxt)
+        self.assertTrue(nxt.startswith("Tell the user what consequence says. Only if the user agrees,"))
+        self.assertIn("The file uploaded just now is the one written", nxt)
+
+        out = self.server._for_mcp_confirmation(
+            self._confirmation_outcome({"staged": True, "token_refused": True}, self.DEVICE_NEXT_STAGED_NO_TOKEN)
+        )
+        nxt = out["error"]["details"]["next"]
+        self.assertIn("without the confirm argument, so that the file is uploaded again", nxt)
+        self.assertNotIn("--confirm", nxt)
+
+    def test_next_with_unknown_device_wording_gets_a_hint_appended(self):
+        out = self.server._for_mcp_confirmation(
+            self._confirmation_outcome({"token": "tok"}, "Some newer wording: add --confirm tok somewhere.")
+        )
+        nxt = out["error"]["details"]["next"]
+        self.assertTrue(nxt.startswith("Some newer wording: add --confirm tok somewhere."))
+        self.assertIn("goes in the `confirm` argument", nxt)
+
+    def test_next_is_only_reworded_for_a_confirmation(self):
+        out = self.server._for_mcp_confirmation(self._confirmation_outcome({"token": "tok"}, self.DEVICE_NEXT_TOKEN, code="4"))
+        self.assertEqual(out["error"]["details"]["next"], self.DEVICE_NEXT_TOKEN)
+
+    def test_subcommand_text_is_passed_on_as_it_is(self):
+        # the device only takes --confirm as the first word, and MCP puts the tool
+        # name there: text in a subcommand cannot confirm anything
+        self._initialize_server()
+        self._call("config", {"subcommand": 'set system {"note":"x --confirm y"}'})
+        self.assertEqual(self.bridge.calls[0]["command"], 'config set system {"note":"x --confirm y"}')
+        self.assertIsNone(self.bridge.calls[0]["confirm_token"])
+
+    def test_the_confirm_schema_allows_null_as_the_server_does(self):
+        self._initialize_server()
+        response = self.server.process_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        tools = dict((t["name"], t) for t in response["result"]["tools"])
+        self.assertEqual(tools["reboot"]["inputSchema"]["properties"]["confirm"]["type"], ["string", "null"])
+
+    def test_a_null_confirm_is_ignored_on_any_tool(self):
+        self._initialize_server()
+        self._call("status", {"subcommand": "basic", "confirm": None})
+        self.assertEqual(self.bridge.calls[0]["command"], "status basic")
+
+    def test_a_null_or_empty_confirm_is_no_confirm(self):
+        self._initialize_server()
+        self._call("reboot", {"confirm": None})
+        self._call("reboot", {"confirm": ""}, request_id=3)
+        self.assertEqual([(c["command"], c["confirm_token"]) for c in self.bridge.calls], [("reboot", None), ("reboot", None)])
 
     def test_status_tool_call_without_subcommand_executes_bridge(self):
         self._initialize_server()
