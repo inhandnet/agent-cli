@@ -41,8 +41,8 @@ Centralized error patterns and recovery strategies for all `agent-cli-*` skills.
 
 | Symptom | Likely Cause | Recovery |
 |---------|-------------|----------|
-| Tool returns `ok: false` | Operation failed on device | Read `error.message`. If retryable (timeout, busy), wait and retry once. If permanent (invalid params), fix the payload. |
-| Tool timeout | Device too slow or `timeout_sec` too low | Increase `timeout_sec` up to 120 and retry. |
+| Tool returns `ok: false` | Operation failed on device | Read `error.message`. With `error.code` `"5"` (`Confirmation Required`) this is not a failure: go to section 8, and do not change the payload. If retryable (timeout, busy), wait and retry once. If permanent (invalid params), fix the payload. |
+| Tool timeout | Device too slow or `timeout_sec` too low | Increase `timeout_sec` up to 120 and retry. Not after a confirmed command (`--confirm` / `confirm`): there a timeout may mean it was carried out, see section 8. |
 | `tcpdump` rejects `capture_mode` | Used mode other than `show` | Only `show` is supported. Fix `capture_mode`. |
 | `tcpdump` rejects `local_iface` | Empty array or missing fields | Must be non-empty array with exactly one item in `show` mode, each with `interface` and `expert_options`. |
 | `speedtest` rejects action | Unsupported action | Valid actions: `start`, `status`, `output`, `stop`, `servers`. |
@@ -76,13 +76,35 @@ Centralized error patterns and recovery strategies for all `agent-cli-*` skills.
 |---------|-------------|----------|
 | Device unreachable after reboot | Normal reboot in progress | Wait up to 3 minutes. Retry connection every 15s. |
 | Device still unreachable after 3 minutes | Reboot hung or device stuck | Last resort: physical power cycle if accessible. Otherwise escalate to on-site support. |
-| `reboot` command returns error | Permission denied or device busy | Check device state with `status basic` first. Retry once. |
+| `reboot` command returns error | Permission denied or device busy | Check device state with `status basic` first. Retry once. After a confirmed `reboot` (`--confirm` / `confirm`), section 8 applies instead: a failure without an answer from the device may mean it is rebooting, so do not run it again. |
+
+### 8. Confirmation Required (error code `5`)
+
+Some commands are refused the first time on purpose: writing a config root that carries the network or the management access (for example `system`), `reboot`, `upgrade`, and a few other operations that can cut the device off or cannot be undone. This is the device asking for the user's agreement, not a failure.
+
+| Symptom | Meaning | Recovery |
+|---------|---------|----------|
+| `ok: false`, `error.code` `"5"`, `error.message` `Confirmation Required` (CLI exit code `5`) | The device did not carry the command out and wants it confirmed | Follow the steps below. |
+| `error.code` `"5"` but no `error.details.confirm.token` | The device gave no token (with any `error.kind`): a token for a firmware image the device fetched (`upgrade --url`) was not taken, and the image may have changed | Run the same command again without the token to get a new one, then follow the steps below. If that again comes back without a token, stop and tell the user. With the `agent-cli` CLI, an older agent-cli session may still be running for this device; it ends after about 5 idle minutes. |
+| Any other error after confirming, with `error.kind` `device_cli_error` | The device answered and refused it (for example `Invalid Parameter`) | Nothing was stored except the roots listed in `error.details.applied`, if any: tell the user which. Fix the cause before asking again. |
+| A failure after confirming without an answer from the device: anything but `error.code` `"5"`, `error.kind` `device_cli_error`, or the local `confirmed_command_too_long` (not sent; split the write). For example `timeout`, `transport_error`, `session_outcome_unknown`, `invalid_device_json` | The confirmed command was sent; the device may have carried it out (a reboot or upgrade cuts the connection) | Do not confirm it again. Check the device state (reconnect, `status basic`, `config get`) and tell the user what you found. |
+| `error.code` `"5"` again after confirming, `error.details.confirm.token_refused` `true` | The token was spent (also by a confirmed run of this command that already went through), expired, or was replaced by a newer request | If an earlier confirmed attempt of this command came back `ok: true`, it was carried out: do not confirm again. If it ended without an answer from the device (as defined in the row above), it may have been carried out: check the device state first and do not confirm again. Only if the device refused it (`device_cli_error`) or the token ran out, and the user already agreed to this very command, confirm again with the new `error.details.confirm.token`; if not, ask again. |
+
+Steps:
+
+1. Tell the user, in plain language, what `error.details.consequence` says will happen, and which command it is for.
+2. **Only if the user explicitly agrees**, run the very same command again, unchanged, with the token from `error.details.confirm.token`, within `error.details.confirm.expires_in` seconds:
+   - CLI: `agent-cli --confirm <token>` followed by the whole first invocation as it was, global options included (`--config`, `--device`, `--device-id`, ...), so that the same device gets it. `--confirm` goes before the command, like the other global options; it applies to `config`, `tool`, `reboot`, and `upgrade`.
+   - MCP: call the same tool with the same arguments plus `"confirm": "<token>"`. Never put `--confirm` in the subcommand.
+3. If the user does not agree, stop. Do not change the command to get around the confirmation.
+
+Never confirm on the user's behalf, never confirm a different command than the one refused, and never set the token on a first attempt. Not the same thing: a successful `upgrade` returns `data.confirmation_required: true` with `data.confirmation_command`; that only asks to verify the new firmware with `status basic` once the device is back, and is not a refusal to confirm. `upgrade --file` uploads through the device web API and is not confirmed this way.
 
 ---
 
 ## General Recovery Rules
 
-1. **One retry only** for transient errors (timeout, busy, connection reset). After one retry, stop and report.
+1. **One retry only** for transient errors (timeout, busy, connection reset). After one retry, stop and report. Not after a confirmed command (`--confirm` / `confirm`): there a timeout may mean it was carried out, see section 8.
 2. **Fix the input, not the error message**. If the error says "unknown root", run `config list` — don't guess a different root name.
 3. **Escalate, don't loop**. If a recovery step fails twice with the same error, stop and escalate to the user with evidence of what was tried.
 4. **Preserve evidence**. Before retrying or changing strategy, record the exact command, error message, and timestamp.

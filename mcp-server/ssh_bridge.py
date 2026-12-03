@@ -39,6 +39,40 @@ DEFAULT_PROJECT_CONTROL_PATH_DIR = os.path.join(
 )
 ARGS_UNSET = object()
 
+# what the device itself accepts after --confirm (see is_valid_confirm_token())
+MAX_CONFIRM_TOKEN_LEN = 32
+# the longest command the device's agent_cli reads in one line: its 8192-byte
+# buffer (AGENT_CLI_MAX_STDIN_LINE) also holds the newline and the terminating NUL
+MAX_DEVICE_COMMAND_LINE = 8190
+CONFIRM_TOKEN_CHARACTERS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-."
+)
+
+
+def is_valid_confirm_token(token):
+    """A token as the device hands it out: nothing that could add a word or an
+    option to the command line it is put in front of.
+
+    Stricter than the device on purpose: it would take a leading '-', which in
+    front of the command reads as an option. The tokens it issues are letters
+    and digits only.
+    """
+    return (
+        isinstance(token, str)
+        and 0 < len(token) <= MAX_CONFIRM_TOKEN_LEN
+        and not token.startswith("-")
+        and all(character in CONFIRM_TOKEN_CHARACTERS for character in token)
+    )
+
+
+# the commands the device may refuse until they are confirmed
+CONFIRMABLE_COMMAND_NAMES = ("config", "tool", "reboot", "upgrade")
+
+
+def confirmed_command(token, command):
+    """The command line of a confirmed round: the token in front, as the device takes it."""
+    return "--confirm {0} {1}".format(token, command)
+
 
 def _is_windows():
     return os.name == "nt"
@@ -533,14 +567,38 @@ class SSHBridge(object):
             except BootstrapError:
                 pass
 
-    def execute(self, device_id, verb=ARGS_UNSET, target=ARGS_UNSET, args=ARGS_UNSET, timeout_sec=None, command=ARGS_UNSET):
+    def execute(self, device_id, verb=ARGS_UNSET, target=ARGS_UNSET, args=ARGS_UNSET, timeout_sec=None, command=ARGS_UNSET,
+                confirm_token=None):
         remote_command = self.build_remote_command(verb=verb, target=target, args=args, command=command)
         command_timeout = timeout_sec or self.ssh_defaults["command_timeout_sec"]
+        # The confirmed round of a command the device refused with 428 (exit code 5):
+        # the same command with the token in front of it. Only the wire carries the
+        # token; the outcome names the command as it was asked for.
+        wire_command = remote_command
+        if confirm_token is not None:
+            wire_command = confirmed_command(confirm_token, remote_command)
+            if len(wire_command.encode("utf-8")) > MAX_DEVICE_COMMAND_LINE:
+                # the token in front made it too long: the device would refuse the
+                # confirmed round every time, and nothing would have run
+                return {
+                    "device_id": device_id,
+                    "command": remote_command,
+                    "ok": False,
+                    "ssh_exit_code": None,
+                    "response": None,
+                    "stderr": None,
+                    "error": {
+                        "kind": "confirmed_command_too_long",
+                        "code": "bad_args",
+                        "message": "With the confirm token in front, the command is longer than the device accepts "
+                        "({0} bytes); it was not sent. Split the change into smaller writes.".format(MAX_DEVICE_COMMAND_LINE),
+                    },
+                }
 
         try:
             self._ensure_binding(device_id)
             session = self._get_session(device_id)
-            run_result = session.execute(remote_command, command_timeout)
+            run_result = session.execute(wire_command, command_timeout)
         except BootstrapError as exc:
             return {
                 "device_id": device_id,
@@ -1322,6 +1380,14 @@ class SSHBridge(object):
         }
         if isinstance(field, str) and field:
             decoded["field"] = field
+        # Whatever else the device explains the failure with is kept as it is, for
+        # the caller to act on: a 428 (exit code 5) carries `confirm.token`, `next`,
+        # and `consequence`, without which the command can never be confirmed.
+        details = dict(
+            (key, value) for key, value in error.items() if key not in ("code", "message", "field", "status")
+        )
+        if details:
+            decoded["details"] = details
         return decoded
 
     def _normalize_error_code(self, code):
@@ -1336,6 +1402,10 @@ class SSHBridge(object):
             return "timeout"
         if exit_code == 4:
             return "bad_args"
+        if exit_code == 5:
+            # what the device's own error says; the token is then missing, and running
+            # the command again without --confirm asks for a new one
+            return "5"
         return "internal"
 
     def _error_code_from_kind(self, kind):

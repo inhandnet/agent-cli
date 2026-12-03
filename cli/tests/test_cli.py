@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import tempfile
+import subprocess
 import threading
 import time
 import unittest
@@ -78,11 +79,11 @@ class FakeBridge(object):
         self.bound_devices.append(device_id)
 
     def execute(self, device_id, command=None, timeout_sec=None, **kwargs):
-        del kwargs
         call = {
             "device_id": device_id,
             "command": command,
             "timeout_sec": timeout_sec,
+            "confirm_token": kwargs.get("confirm_token"),
         }
         self.calls.append(call)
         if self.responder is not None:
@@ -831,6 +832,349 @@ class RouterCliTests(unittest.TestCase):
         self.assertEqual(ctx.exception.kind, "http_upload_failed")
         self.assertEqual(ctx.exception.code, "internal")
         self.assertEqual(ctx.exception.message, "bad firmware")
+
+    # ---- two-step write confirmation (device 428, exit code 5)
+
+    def test_confirm_option_prefixes_the_device_command(self):
+        fake_bridge = FakeBridge()
+        public_outcome = {"ok": True, "device_id": "lab-a", "command": "x", "data": {}, "stderr": None, "error": None}
+
+        with mock.patch.object(self.app, "_open_bridge", return_value=fake_bridge):
+            with mock.patch.object(self.app, "_execute_validated_via_session", return_value=public_outcome) as session_mock:
+                exit_code = self.app.run(
+                    ["--confirm", "arc5Fx-SRII_69.fj", "config", "set", "system", '{"hostname":"x"}']
+                )
+
+        self.assertEqual(exit_code, 0)
+        validated = session_mock.call_args[0][2]
+        # the command stays as validated; the token travels apart and is put in front when sent
+        self.assertEqual(validated["command"], 'config set system {"hostname":"x"}')
+        self.assertEqual(validated["confirm_token"], "arc5Fx-SRII_69.fj")
+
+        bridge = FakeBridge()
+        CommandSurface(bridge)._execute_validated_call(validated)
+        self.assertEqual(bridge.calls[0]["command"], 'config set system {"hostname":"x"}')
+        self.assertEqual(bridge.calls[0]["confirm_token"], "arc5Fx-SRII_69.fj")
+
+    def test_confirm_option_applies_to_reboot_and_upgrade_url(self):
+        public_outcome = {"ok": True, "device_id": "lab-a", "command": "x", "data": {}, "stderr": None, "error": None}
+        for argv, expected in (
+            (["--confirm", "tok", "reboot"], "reboot"),
+            (["--confirm", "tok", "upgrade", "--url", "https://example.com/fw.bin"],
+             "upgrade --url https://example.com/fw.bin"),
+        ):
+            with mock.patch.object(self.app, "_open_bridge", return_value=FakeBridge()):
+                with mock.patch.object(self.app, "_execute_validated_via_session", return_value=public_outcome) as session_mock:
+                    self.assertEqual(self.app.run(argv), 0)
+            bridge = FakeBridge()
+            CommandSurface(bridge)._execute_validated_call(session_mock.call_args[0][2])
+            self.assertEqual(bridge.calls[0]["command"], expected)
+            self.assertEqual(bridge.calls[0]["confirm_token"], "tok")
+
+    def test_without_confirm_option_the_command_is_unchanged(self):
+        public_outcome = {"ok": True, "device_id": "lab-a", "command": "x", "data": {}, "stderr": None, "error": None}
+        with mock.patch.object(self.app, "_open_bridge", return_value=FakeBridge()):
+            with mock.patch.object(self.app, "_execute_validated_via_session", return_value=public_outcome) as session_mock:
+                self.app.run(["config", "set", "system", '{"hostname":"x"}'])
+        validated = session_mock.call_args[0][2]
+        self.assertNotIn("confirm_token", validated)
+        bridge = FakeBridge()
+        CommandSurface(bridge)._execute_validated_call(validated)
+        self.assertEqual(bridge.calls[0]["command"], 'config set system {"hostname":"x"}')
+
+    def test_confirm_option_rejects_a_token_that_would_change_the_command(self):
+        for token in ("a b", "tok;reboot", "tok\nreboot", "", "x" * 33, "t\u00f6k"):
+            fake_bridge = FakeBridge()
+            with mock.patch.object(self.app, "_open_bridge", return_value=fake_bridge):
+                with mock.patch.object(self.app, "_execute_validated_via_session") as session_mock:
+                    exit_code = self.app.run(["--confirm", token, "reboot"])
+            self.assertEqual(exit_code, 4, token)
+            session_mock.assert_not_called()
+
+    def test_confirm_option_is_refused_for_upgrade_file(self):
+        with mock.patch.object(self.app, "_open_bridge", return_value=FakeBridge()):
+            with mock.patch.object(self.app, "_execute_validated_via_session") as session_mock:
+                exit_code = self.app.run(["--confirm", "tok", "upgrade", "--file", "fw.bin"])
+        self.assertEqual(exit_code, 4)
+        session_mock.assert_not_called()
+        self.assertIn("upgrade --file", self.stderr.getvalue())
+
+    def test_confirm_option_is_refused_for_auth_with_the_shared_message(self):
+        with mock.patch.object(self.app, "_run_auth") as auth_mock:
+            self.assertEqual(self.app.run(["--confirm", "tok", "auth"]), 4)
+        auth_mock.assert_not_called()
+        self.assertIn("--confirm only applies to", self.stderr.getvalue())
+
+    def test_confirmation_required_keeps_details_and_exits_5(self):
+        details = {
+            "status": 428,
+            "roots": ["system"],
+            "consequence": "These roots carry the network ...",
+            "confirm": {"token": "arc5FxFSRII69fjztBxd6ZrXcdOTnrPo", "expires_in": 300},
+            "next": "... with --confirm arc5FxFSRII69fjztBxd6ZrXcdOTnrPo in front of it ...",
+        }
+        public_outcome = {
+            "ok": False,
+            "device_id": "lab-a",
+            "command": 'config set system {"hostname":"x"}',
+            "data": None,
+            "stderr": None,
+            "error": {"code": "5", "kind": "device_cli_error", "message": "Confirmation Required", "details": details},
+        }
+        with mock.patch.object(self.app, "_open_bridge", return_value=FakeBridge()):
+            with mock.patch.object(self.app, "_execute_validated_via_session", return_value=public_outcome):
+                exit_code = self.app.run(["config", "set", "system", '{"hostname":"x"}'])
+
+        self.assertEqual(exit_code, 5)
+        result = json.loads(self.stdout.getvalue())
+        self.assertEqual(result["error"]["details"]["confirm"]["token"], "arc5FxFSRII69fjztBxd6ZrXcdOTnrPo")
+
+    def test_public_outcome_keeps_device_error_details(self):
+        bridge_error = {
+            "kind": "device_cli_error",
+            "code": "5",
+            "message": "Confirmation Required",
+            "details": {"confirm": {"token": "tok", "expires_in": 300}, "next": "n", "consequence": "c"},
+        }
+        public = CommandSurface(FakeBridge())._public_outcome(
+            {"ok": False, "device_id": "lab-a", "command": "reboot", "response": None, "stderr": None, "error": bridge_error}
+        )
+        self.assertEqual(public["error"]["details"], bridge_error["details"])
+
+    def test_bridge_decode_keeps_every_device_error_field(self):
+        decode = cli_module.SSHBridge._decode_cli_error
+        bridge = cli_module.SSHBridge.__new__(cli_module.SSHBridge)
+        decoded = decode(bridge, {
+            "ok": False,
+            "error": {
+                "code": "5",
+                "message": "Confirmation Required",
+                "status": 428,
+                "roots": ["system"],
+                "consequence": "c",
+                "confirm": {"token": "tok", "expires_in": 300},
+                "next": "n",
+            },
+        })
+        self.assertEqual(decoded["code"], "5")
+        self.assertEqual(decoded["message"], "Confirmation Required")
+        self.assertEqual(decoded["details"]["confirm"], {"token": "tok", "expires_in": 300})
+        self.assertEqual(decoded["details"]["next"], "n")
+        self.assertEqual(decoded["details"]["roots"], ["system"])
+        # code says it already; neither is repeated
+        self.assertNotIn("status", decoded["details"])
+        self.assertNotIn("code", decoded["details"])
+
+        # what the device sends for an ordinary error keeps the shape it had
+        plain = decode(bridge, {"ok": False, "error": {"code": "4", "message": "Invalid Parameter", "field": "hostname", "status": 400}})
+        self.assertNotIn("details", plain)
+        self.assertEqual(plain["field"], "hostname")
+
+        bare = decode(bridge, {"ok": False, "error": {"code": "4", "message": "Invalid Parameter"}})
+        self.assertNotIn("details", bare)
+
+    def test_confirm_token_of_the_device_length_is_accepted(self):
+        public_outcome = {"ok": True, "device_id": "lab-a", "command": "x", "data": {}, "stderr": None, "error": None}
+        with mock.patch.object(self.app, "_open_bridge", return_value=FakeBridge()):
+            with mock.patch.object(self.app, "_execute_validated_via_session", return_value=public_outcome) as session_mock:
+                self.assertEqual(self.app.run(["--confirm", "a" * 32, "reboot"]), 0)
+        self.assertEqual(session_mock.call_args[0][2]["confirm_token"], "a" * 32)
+
+    def test_exit_status_5_without_a_json_error_still_exits_5(self):
+        bridge = cli_module.SSHBridge.__new__(cli_module.SSHBridge)
+        self.assertEqual(bridge._error_code_from_exit_code(5), "5")
+        self.assertEqual(self.app._exit_code_from_error_code("5"), 5)
+
+    def test_confirm_option_is_refused_for_read_only_commands(self):
+        for argv in (["status", "basic"], ["log"], ["schema", "list"]):
+            with mock.patch.object(self.app, "_open_bridge", return_value=FakeBridge()):
+                with mock.patch.object(self.app, "_execute_validated_via_session") as session_mock:
+                    self.assertEqual(self.app.run(["--confirm", "tok"] + argv), 4, argv)
+            session_mock.assert_not_called()
+
+    def test_confirmed_call_hands_the_token_to_the_bridge(self):
+        bridge = FakeBridge()
+        CommandSurface(bridge)._execute_validated_call(
+            {"device_id": "lab-a", "command": "reboot", "confirm_token": "tok"}
+        )
+        self.assertEqual(bridge.calls[0]["command"], "reboot")
+        self.assertEqual(bridge.calls[0]["confirm_token"], "tok")
+
+    def test_confirm_written_after_the_command_is_refused_locally(self):
+        for argv in (["config", "set", "system", "{}", "--confirm", "tok"], ["tool", "list", "--confirm=tok"]):
+            with mock.patch.object(self.app, "_open_bridge", return_value=FakeBridge()):
+                with mock.patch.object(self.app, "_execute_validated_via_session") as session_mock:
+                    self.assertEqual(self.app.run(argv), 4, argv)
+            session_mock.assert_not_called()
+            self.assertIn("--confirm goes before the command", self.stderr.getvalue())
+
+    def _session_state(self):
+        return {"host": "127.0.0.1", "port": 1, "token": "t"}
+
+    def test_session_failure_before_sending_is_retryable(self):
+        with mock.patch.object(cli_module.socket, "create_connection", side_effect=OSError("refused")):
+            with self.assertRaises(cli_module._SessionUnavailableError) as ctx:
+                cli_module._request_session_manager(self._session_state(), {"action": "execute"}, 5)
+        self.assertNotIsInstance(ctx.exception, cli_module._SessionOutcomeUnknownError)
+
+    def test_confirm_usage_errors_come_before_any_config_or_device_work(self):
+        for argv, text in (
+            (["--confirm", "tok", "status", "basic"], "--confirm only applies to"),
+            (["config", "get", "system", "--confirm", "tok"], "--confirm goes before the command"),
+        ):
+            with mock.patch.object(self.app, "_open_bridge", side_effect=AssertionError("opened")) as open_mock:
+                self.assertEqual(self.app.run(argv), 4, argv)
+            open_mock.assert_not_called()
+            self.assertIn(text, self.stderr.getvalue())
+
+    def test_config_abbreviations_still_mean_config(self):
+        for flag in ("--c", "--co", "--con", "--conf", "--confi", "--config"):
+            options = cli_module.parse_args([flag, "/tmp/x.json", "status"])
+            self.assertEqual(options.config, "/tmp/x.json", flag)
+            self.assertIsNone(options.confirm, flag)
+        self.assertEqual(cli_module.parse_args(["--confir", "tok", "reboot"]).confirm, "tok")
+
+    def test_a_payload_piece_is_not_taken_for_a_confirm_option(self):
+        public_outcome = {"ok": True, "device_id": "lab-a", "command": "x", "data": {}, "stderr": None, "error": None}
+        with mock.patch.object(self.app, "_open_bridge", return_value=FakeBridge()):
+            with mock.patch.object(self.app, "_execute_validated_via_session", return_value=public_outcome) as session_mock:
+                # what a Windows shell can leave of {"description": "--confirm=x"}
+                self.app.run(["config", "set", "system", '{description:', "--confirm=x}"])
+        session_mock.assert_called_once()
+
+    def test_session_failure_after_sending_is_outcome_unknown(self):
+        connection = mock.Mock()
+        connection.recv.side_effect = cli_module.socket.timeout()
+        with mock.patch.object(cli_module.socket, "create_connection", return_value=connection):
+            with self.assertRaises(cli_module._SessionOutcomeUnknownError):
+                cli_module._request_session_manager(self._session_state(), {"action": "execute"}, 5)
+        connection.sendall.assert_called_once()
+
+    def test_token_travels_to_the_session_manager_in_front_of_the_command(self):
+        validated = {"device_id": "lab-a", "command": 'config set system {"hostname":"x"}', "confirm_token": "tok"}
+        wire = cli_module._validated_for_session_manager(validated)
+        self.assertEqual(wire["command"], '--confirm tok config set system {"hostname":"x"}')
+        self.assertNotIn("confirm_token", wire)
+        self.assertEqual(cli_module._validated_from_session_request(wire), validated)
+        plain = {"device_id": "lab-a", "command": "status"}
+        self.assertIs(cli_module._validated_for_session_manager(plain), plain)
+        self.assertIs(cli_module._validated_from_session_request(plain), plain)
+
+    def test_an_older_session_manager_still_sends_the_confirmation(self):
+        # an older manager hands the command it got to the bridge as it is
+        wire = cli_module._validated_for_session_manager({"device_id": "lab-a", "command": "reboot", "confirm_token": "tok"})
+        bridge = FakeBridge()
+        CommandSurface(bridge)._execute_validated_call(wire)
+        self.assertEqual(bridge.calls[0]["command"], "--confirm tok reboot")
+
+    def test_session_manager_splits_the_token_off_again(self):
+        manager = cli_module._RouterCliSessionManager(self.app, FakeBridge(), os.path.join(self.temp_dir, "s.json"), 5)
+        wire = cli_module._validated_for_session_manager({"device_id": "lab-a", "command": "reboot", "confirm_token": "tok"})
+        server, client = cli_module.socket.socketpair()
+        with server, client:
+            client.sendall((json.dumps({"token": "t", "action": "execute", "validated": wire}) + "\n").encode("utf-8"))
+            with mock.patch.object(self.app, "_execute_validated_public_call", return_value={"ok": True}) as run_mock:
+                manager._handle_connection(server, "t")
+        local = run_mock.call_args[0][1]
+        self.assertEqual(local["command"], "reboot")
+        self.assertEqual(local["confirm_token"], "tok")
+
+    def test_confirmed_command_over_the_wire_is_not_sent_twice(self):
+        paths = mock.Mock()
+        wire = cli_module._validated_for_session_manager({"device_id": "lab-a", "command": "reboot", "confirm_token": "tok"})
+        with mock.patch.object(cli_module, "_load_session_state", return_value=self._session_state()):
+            with mock.patch.object(cli_module, "_request_session_manager",
+                                   side_effect=cli_module._SessionOutcomeUnknownError("reset")):
+                with self.assertRaises(cli_module._SessionManagerError) as ctx:
+                    self.app._request_existing_session(paths, {"action": "execute", "validated": wire}, 5)
+        self.assertEqual(ctx.exception.kind, "session_outcome_unknown")
+
+    def test_unconfirmed_command_keeps_the_old_retry_behaviour(self):
+        paths = mock.Mock()
+        payload = {"action": "execute", "validated": {"device_id": "lab-a", "command": "status"}}
+        with mock.patch.object(cli_module, "_load_session_state", return_value=self._session_state()):
+            with mock.patch.object(
+                cli_module, "_request_session_manager", side_effect=cli_module._SessionOutcomeUnknownError("reset")
+            ):
+                with self.assertRaises(cli_module._SessionUnavailableError):
+                    self.app._request_existing_session(paths, payload, 5)
+
+    def test_outcome_unknown_for_a_confirmed_command_reaches_the_user(self):
+        options = mock.Mock(runtime_dir=self.temp_dir, takeover=False)
+        bridge = FakeBridge(config_path=os.path.join(self.temp_dir, "config.json"))
+        validated = {"device_id": "lab-a", "command": "reboot", "confirm_token": "tok"}
+        with mock.patch.object(
+            self.app, "_request_existing_session",
+            side_effect=cli_module._SessionManagerError("lost", kind="session_outcome_unknown"),
+        ) as request_mock:
+            with mock.patch.object(self.app, "_start_session_manager") as start_mock:
+                outcome = self.app._execute_validated_via_session(options, bridge, validated)
+        self.assertEqual(outcome["error"]["kind"], "session_outcome_unknown")
+        self.assertEqual(request_mock.call_count, 1)
+        start_mock.assert_not_called()
+
+    def test_a_confirm_word_in_a_command_that_never_needs_it_goes_through(self):
+        public_outcome = {"ok": True, "device_id": "lab-a", "command": "x", "data": {}, "stderr": None, "error": None}
+        with mock.patch.object(self.app, "_open_bridge", return_value=FakeBridge()):
+            with mock.patch.object(self.app, "_execute_validated_via_session", return_value=public_outcome) as session_mock:
+                self.assertEqual(self.app.run(["log", "message", "--confirm"]), 0)
+        self.assertEqual(session_mock.call_args[0][2]["command"], "log message --confirm")
+
+    def test_a_malformed_answer_to_a_confirmed_command_is_not_resent(self):
+        paths = mock.Mock()
+        wire = cli_module._validated_for_session_manager({"device_id": "lab-a", "command": "reboot", "confirm_token": "tok"})
+        for failure in (cli_module._SessionProtocolError("no ok flag"), {"ok": True, "outcome": "not a dict"}):
+            kwargs = {"side_effect": failure} if isinstance(failure, Exception) else {"return_value": failure}
+            with mock.patch.object(cli_module, "_load_session_state", return_value=self._session_state()):
+                with mock.patch.object(cli_module, "_request_session_manager", **kwargs):
+                    with self.assertRaises(cli_module._SessionManagerError) as ctx:
+                        self.app._request_existing_session(paths, {"action": "execute", "validated": wire}, 5)
+            self.assertEqual(ctx.exception.kind, "session_outcome_unknown")
+
+    def test_a_malformed_answer_to_an_unconfirmed_command_keeps_the_old_behaviour(self):
+        paths = mock.Mock()
+        with mock.patch.object(cli_module, "_load_session_state", return_value=self._session_state()):
+            with mock.patch.object(cli_module, "_request_session_manager", return_value={"ok": True, "outcome": "x"}):
+                with self.assertRaises(cli_module._SessionProtocolError):
+                    self.app._request_existing_session(paths, {"action": "execute", "validated": {"command": "status"}}, 5)
+
+    def test_an_empty_misplaced_confirm_is_caught(self):
+        with mock.patch.object(self.app, "_open_bridge", side_effect=AssertionError("opened")):
+            self.assertEqual(self.app.run(["config", "set", "system", "{}", "--confirm="]), 4)
+        self.assertIn("--confirm goes before the command", self.stderr.getvalue())
+
+    def test_a_failed_send_of_a_confirmed_command_is_not_resent(self):
+        connection = mock.Mock()
+        connection.sendall.side_effect = cli_module.socket.timeout()
+        with mock.patch.object(cli_module.socket, "create_connection", return_value=connection):
+            with self.assertRaises(cli_module._SessionOutcomeUnknownError):
+                cli_module._request_session_manager(self._session_state(), {"action": "execute"}, 5)
+
+    def test_device_next_tells_to_keep_the_global_options(self):
+        outcome = {"ok": False, "device_id": "lab-a", "command": "reboot", "data": None, "stderr": None,
+                   "error": {"code": "5", "message": "Confirmation Required",
+                             "details": {"next": "Run it again with --confirm tok in front of it.", "confirm": {"token": "tok"}}}}
+        with mock.patch.object(self.app, "_open_bridge", return_value=FakeBridge()):
+            with mock.patch.object(self.app, "_execute_validated_via_session", return_value=outcome):
+                self.assertEqual(self.app.run(["--device-id", "lab-a", "reboot"]), 5)
+        nxt = json.loads(self.stdout.getvalue())["error"]["details"]["next"]
+        self.assertTrue(nxt.startswith("Run it again with --confirm tok in front of it."))
+        self.assertIn("--device-id", nxt)
+        plain = {"ok": True, "data": {}}
+        self.assertIs(cli_module._for_cli_confirmation(plain), plain)
+        no_token = {"ok": False, "error": {"code": "5", "details": {
+            "next": "Run the same command again without --confirm, so that the file is uploaded again.",
+            "confirm": {"staged": True, "token_refused": True}}}}
+        nxt = cli_module._for_cli_confirmation(no_token)["error"]["details"]["next"]
+        self.assertIn("without any --confirm and with every other option kept", nxt)
+        self.assertNotIn("with --confirm <token>", nxt)
+
+    def test_general_help_describes_confirmation(self):
+        self.app.run(["help"])
+        text = self.stdout.getvalue()
+        self.assertIn("--confirm <token>", text)
+        self.assertIn("5 confirmation required", text)
+        self.assertIn("Confirm a config/tool/reboot/upgrade command", text)
 
     def test_windows_drive_path_helpers_handle_windows_style_paths(self):
         self.assertEqual(

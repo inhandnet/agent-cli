@@ -22,6 +22,7 @@ try:
         CommandSurface,
         ERR_INVALID_PARAMS,
         EXIT_BADARGS,
+        EXIT_CONFIRM,
         EXIT_ERROR,
         EXIT_NOTFOUND,
         EXIT_OK,
@@ -29,12 +30,13 @@ try:
         JSONRPCError,
         build_inline_config,
     )
-    from .ssh_bridge import BootstrapError, ConfigError, SSHBridge
+    from .ssh_bridge import BootstrapError, ConfigError, SSHBridge, CONFIRMABLE_COMMAND_NAMES, CONFIRM_TOKEN_CHARACTERS, confirmed_command
 except (ImportError, SystemError, ValueError):
     from command_surface import (
         CommandSurface,
         ERR_INVALID_PARAMS,
         EXIT_BADARGS,
+        EXIT_CONFIRM,
         EXIT_ERROR,
         EXIT_NOTFOUND,
         EXIT_OK,
@@ -42,7 +44,7 @@ except (ImportError, SystemError, ValueError):
         JSONRPCError,
         build_inline_config,
     )
-    from ssh_bridge import BootstrapError, ConfigError, SSHBridge
+    from ssh_bridge import BootstrapError, ConfigError, SSHBridge, CONFIRMABLE_COMMAND_NAMES, CONFIRM_TOKEN_CHARACTERS, confirmed_command
 
 
 DEFAULT_RUNTIME_DIR = os.path.join("~", ".agent-cli")
@@ -329,6 +331,10 @@ class _SessionProtocolError(_SessionUnavailableError):
     pass
 
 
+class _SessionOutcomeUnknownError(_SessionUnavailableError):
+    """The request may have reached the session manager; its answer did not come back."""
+
+
 class _RouterCliSessionPaths(object):
     def __init__(self, runtime_dir, session_key):
         self.session_dir = os.path.join(runtime_dir, DEFAULT_SESSION_STATE_DIR_NAME)
@@ -493,7 +499,7 @@ class _RouterCliSessionManager(object):
             return True, False
 
         try:
-            outcome = self._app._execute_validated_public_call(self._bridge, validated)
+            outcome = self._app._execute_validated_public_call(self._bridge, _validated_from_session_request(validated))
         except Exception as exc:
             self._write_response(
                 connection,
@@ -590,6 +596,83 @@ def _read_json_message(connection, eof_message):
     return message
 
 
+def is_confirm_option_word(word):
+    """Whether a command word is a --confirm option: --confirm, or --confirm=<value>.
+
+    Only recognises the option; whether the value is a usable token is
+    is_valid_confirm_token()'s to say. The value has to be made of token
+    characters, so that a piece of a JSON payload a shell split up (such as
+    `--confirm=x}`) is not taken for the option.
+    """
+    name, _sep, value = word.partition("=")
+    if name != "--confirm":
+        return False
+    if not _sep or not value:
+        return True
+    return all(character in CONFIRM_TOKEN_CHARACTERS for character in value)
+
+
+def split_confirmed_command(command):
+    """(token, command) for a line built by confirmed_command(); (None, command) otherwise."""
+    if isinstance(command, str) and command.startswith("--confirm "):
+        parts = command.split(" ", 2)
+        if len(parts) == 3:
+            return parts[1], parts[2]
+    return None, command
+
+
+def _for_cli_confirmation(outcome):
+    """Add to the device's `next` what it cannot know: its "the same command" is the
+    whole agent-cli invocation, global options included, or the confirmed round may
+    go to another device. The device's own wording is kept."""
+    error = outcome.get("error") if isinstance(outcome, dict) else None
+    details = error.get("details") if isinstance(error, dict) else None
+    if not isinstance(details, dict) or error.get("code") != "5" or not isinstance(details.get("next"), str):
+        return outcome
+    confirm = details.get("confirm")
+    if isinstance(confirm, dict) and isinstance(confirm.get("token"), str) and confirm.get("token"):
+        note = (
+            " With agent-cli: repeat the whole first invocation as it was, with --confirm <token> right "
+            "after agent-cli (in place of any --confirm it already had) and every other option kept "
+            "(--config, --device, --device-id, ...), so that the same device gets it."
+        )
+    else:
+        note = (
+            " With agent-cli: repeat the whole first invocation as it was, without any --confirm and with "
+            "every other option kept (--config, --device, --device-id, ...), so that the same device gets it."
+        )
+    details = dict(details, next=details["next"] + note)
+    return dict(outcome, error=dict(error, details=details))
+
+
+def _validated_for_session_manager(validated):
+    """The request sent to the session manager.
+
+    The token goes in front of the command, the way the device takes it, rather
+    than in a field of its own: a manager left running by an older agent-cli
+    passes the command on as it is, where a field it does not know would be
+    dropped and the command sent unconfirmed. A current manager takes it apart
+    again (_validated_from_session_request()).
+    """
+    token = validated.get("confirm_token")
+    if token is None:
+        return validated
+    wire = dict(validated)
+    del wire["confirm_token"]
+    wire["command"] = confirmed_command(token, validated["command"])
+    return wire
+
+
+def _validated_from_session_request(validated):
+    token, command = split_confirmed_command(validated.get("command"))
+    if token is None:
+        return validated
+    local = dict(validated)
+    local["confirm_token"] = token
+    local["command"] = command
+    return local
+
+
 def _build_session_key(config_data, device_id):
     digest = hashlib.sha256()
     digest.update(device_id.encode("utf-8"))
@@ -642,14 +725,19 @@ def _request_session_manager(state, payload, timeout_sec):
         raise _SessionUnavailableError(str(exc) or "Unable to connect to the session manager")
 
     try:
-        connection.settimeout(timeout_sec)
-        connection.sendall(encoded)
-        response = _read_json_message(
-            connection,
-            "Session manager closed the connection before returning a response",
-        )
-    except OSError as exc:
-        raise _SessionUnavailableError(str(exc) or "Session manager request failed")
+        try:
+            connection.sendall(encoded)
+        except OSError as exc:
+            # part of the request may have reached the manager already
+            raise _SessionOutcomeUnknownError(str(exc) or "Session manager request failed")
+        try:
+            response = _read_json_message(
+                connection,
+                "Session manager closed the connection before returning a response",
+            )
+        except (OSError, _SessionUnavailableError) as exc:
+            # the request went out: the manager may have run the command already
+            raise _SessionOutcomeUnknownError(str(exc) or "Session manager request failed")
     finally:
         try:
             connection.close()
@@ -694,6 +782,10 @@ class RouterCli(object):
 
         if options.command_name == "__sessiond":
             return self._run_session_manager(options)
+        confirm_error = self._confirm_usage_error(options)
+        if confirm_error:
+            print(confirm_error, file=self.stderr)
+            return EXIT_BADARGS
         if options.command_name == "help":
             return self._run_help(options)
         if options.command_name == "auth":
@@ -708,6 +800,7 @@ class RouterCli(object):
         try:
             server = CommandSurface(bridge)
             validated = self._validate_command(server, options)
+            validated = server._apply_confirm_token(validated, options.confirm)
             outcome = self._execute_validated_via_session(options, bridge, validated)
             return self._write_public_outcome(outcome)
         except JSONRPCError as exc:
@@ -727,6 +820,18 @@ class RouterCli(object):
             return self._exit_code_from_error_code("bad_args")
         finally:
             bridge.close()
+
+    def _confirm_usage_error(self, options):
+        """What is wrong with --confirm on this command line; None when nothing."""
+        if options.confirm is not None and options.command_name not in CONFIRMABLE_COMMAND_NAMES:
+            return "--confirm only applies to {0}".format(", ".join(CONFIRMABLE_COMMAND_NAMES))
+        # argparse refuses it right after the command; further on it would go to
+        # the device inside the command (only where a token could be meant: the
+        # arguments of any other command go to the device as they always did)
+        command_args = getattr(options, "command_args", None) or []
+        if options.command_name in CONFIRMABLE_COMMAND_NAMES and any(is_confirm_option_word(arg) for arg in command_args):
+            return "--confirm goes before the command: agent-cli --confirm <token> {0} ...".format(options.command_name)
+        return None
 
     def _run_help(self, options):
         domain = options.domain
@@ -1057,7 +1162,7 @@ class RouterCli(object):
         request_timeout_sec = self._session_request_timeout_sec(bridge, validated)
         request_payload = {
             "action": "execute",
-            "validated": validated,
+            "validated": _validated_for_session_manager(validated),
         }
 
         try:
@@ -1118,10 +1223,25 @@ class RouterCli(object):
 
     def _request_existing_session(self, paths, request_payload, timeout_sec):
         state = _load_session_state(paths)
-        response = _request_session_manager(state, request_payload, timeout_sec)
-        outcome = response.get("outcome")
-        if not isinstance(outcome, dict):
-            raise _SessionProtocolError("Session manager response was missing the command outcome")
+        confirmed = _validated_from_session_request(request_payload.get("validated") or {}).get("confirm_token") is not None
+        try:
+            response = _request_session_manager(state, request_payload, timeout_sec)
+            outcome = response.get("outcome")
+            if not isinstance(outcome, dict):
+                raise _SessionProtocolError("Session manager response was missing the command outcome")
+        except (_SessionOutcomeUnknownError, _SessionProtocolError) as exc:
+            # both come after the request went out
+            if not confirmed:
+                raise
+            # A confirmed command is not sent a second time once it went out: the
+            # first send spent the token whether or not it was carried out, so a
+            # resend is refused with a new token, and confirming that one could
+            # carry the command out twice.
+            raise _SessionManagerError(
+                "The confirmed command was sent but its result was lost ({0}); it may have been "
+                "carried out. Check the device state before running it again.".format(exc),
+                kind="session_outcome_unknown",
+            )
         return outcome
 
     def _wait_for_session_manager(self, paths, request_payload, timeout_sec):
@@ -1782,7 +1902,7 @@ class RouterCli(object):
         return SSHBridge(config_path, takeover=options.takeover, start_renew_thread=False)
 
     def _write_public_outcome(self, outcome):
-        self._write_json(outcome)
+        self._write_json(_for_cli_confirmation(outcome))
         if outcome.get("ok"):
             return EXIT_OK
         return self._exit_code_from_error_code(outcome.get("error", {}).get("code"))
@@ -1818,6 +1938,8 @@ class RouterCli(object):
             return EXIT_TIMEOUT
         if code in ("4", "bad_args"):
             return EXIT_BADARGS
+        if code == "5":
+            return EXIT_CONFIRM
         return EXIT_ERROR
 
     def _resolve_runtime_dir(self, value):
@@ -1924,11 +2046,33 @@ class RouterCli(object):
               --device-id <id>          Select the target device when multiple devices are configured
               --timeout-sec <sec>       Per-command SSH timeout override
               --takeover                Force takeover of the current key lease or session
+              --confirm <token>         Confirm a {confirmable} command the device refused with exit code 5
+
+            Confirmation:
+              A command that can cut the network or the management access, or cannot be undone
+              (writing such a config root, reboot, upgrade --url, ...), is refused the first time with
+              exit code 5 and error.code "5": error.details.consequence says what would happen,
+              error.details.confirm.token is the token. Show the consequence to the user; only if
+              the user explicitly agrees, run the very same command again within
+              error.details.confirm.expires_in seconds as
+                agent-cli --confirm <token> <the whole first invocation, as it was>
+              keeping every other option of it (--config, --device, --device-id, ...), so that
+              the same device gets it.
+              Never confirm on the user's behalf. upgrade --file is not confirmed by the device:
+              get the user's explicit approval before running it.
+
+            Exit codes:
+              0 ok, 1 error, 2 not found, 3 timeout, 4 bad arguments, 5 confirmation required
+              After --confirm, the device answered when the result is ok, error.code "5", or
+              error.kind device_cli_error (nothing stored but the roots in error.details.applied);
+              confirmed_command_too_long was refused here and not sent. Anything else (a
+              timeout, a transport error, session_outcome_unknown, ...) may mean the command
+              was carried out: check the device before running or confirming it again.
 
             Topics:
               auth, status, config, log, schema, tool, upgrade, reboot
             """
-        )
+        ).replace("{confirmable}", "/".join(CONFIRMABLE_COMMAND_NAMES))
 
     def _render_auth_help(self):
         return textwrap.dedent(
@@ -2212,7 +2356,14 @@ def parse_args(argv):
         add_help=False,
     )
     parser.add_argument("-h", "--help", action="store_true", dest="_ignored_help", help=argparse.SUPPRESS)
-    parser.add_argument("--config", default=None, help="Path to a saved agent-cli device config file.")
+    # --c .. --confi were unambiguous abbreviations of --config before --confirm
+    # existed; they keep meaning --config
+    parser.add_argument(
+        "--config", "--c", "--co", "--con", "--conf", "--confi",
+        dest="config",
+        default=None,
+        help="Path to a saved agent-cli device config file.",
+    )
     parser.add_argument(
         "--device",
         action="append",
@@ -2227,6 +2378,14 @@ def parse_args(argv):
     parser.add_argument("--takeover", action="store_true", help="Force takeover when another client currently holds the device lease.")
     parser.add_argument("--device-id", default=None, help="Target device id when multiple devices are configured.")
     parser.add_argument("--timeout-sec", type=int, default=None, help="Optional per-command SSH timeout override in seconds.")
+    parser.add_argument(
+        "--confirm",
+        default=None,
+        metavar="TOKEN",
+        help="Confirm a command the device refused with exit code 5 (Confirmation Required): "
+        "only after the user agreed to error.details.consequence, run the very same command again "
+        "with the error.details.confirm.token value it returned.",
+    )
 
     subparsers = parser.add_subparsers(dest="command_name")
     subparsers.required = True
@@ -2321,7 +2480,7 @@ def _extract_help_global_options(args):
             index += 1
             continue
 
-        if arg in ("--config", "--device", "--runtime-dir", "--device-id", "--timeout-sec"):
+        if arg in ("--config", "--device", "--runtime-dir", "--device-id", "--timeout-sec", "--confirm"):
             if index + 1 >= len(args):
                 values["remaining"] = args[index:]
                 return values
@@ -2330,7 +2489,7 @@ def _extract_help_global_options(args):
             continue
 
         matched_inline = False
-        for option_name in ("--config", "--device", "--runtime-dir", "--device-id", "--timeout-sec"):
+        for option_name in ("--config", "--device", "--runtime-dir", "--device-id", "--timeout-sec", "--confirm"):
             prefix = option_name + "="
             if arg.startswith(prefix):
                 _set_help_global_option(values, option_name, arg[len(prefix):])

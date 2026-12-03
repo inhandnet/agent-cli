@@ -5,15 +5,22 @@ import os
 from urllib.parse import urlsplit
 
 try:
-    from .ssh_bridge import ConfigError
+    from .ssh_bridge import (
+        ConfigError,
+        is_valid_confirm_token,
+    )
 except (ImportError, SystemError, ValueError):
-    from ssh_bridge import ConfigError
+    from ssh_bridge import (
+        ConfigError,
+        is_valid_confirm_token,
+    )
 
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_NOTFOUND = 2
 EXIT_TIMEOUT = 3
 EXIT_BADARGS = 4
+EXIT_CONFIRM = 5
 
 ERR_INVALID_PARAMS = -32602
 
@@ -126,11 +133,36 @@ class CommandSurface(object):
 
         return public
 
+    def _apply_confirm_token(self, validated, token):
+        """Send a validated command as the confirmed round of a two-step write.
+
+        The device answers a command that needs confirming (a write to a root that
+        carries the network or the management access, a reboot, an upgrade, ...)
+        with 428, exit code 5, and `error.details.confirm.token`. The same command
+        sent again with `--confirm <token>` in front of it is carried out.
+        """
+        if token is None:
+            return validated
+        if not is_valid_confirm_token(token):
+            raise JSONRPCError(
+                ERR_INVALID_PARAMS,
+                "confirm token must be the `confirm.token` value the device returned",
+            )
+        if validated.get("local_upgrade_file") is not None:
+            raise JSONRPCError(
+                ERR_INVALID_PARAMS,
+                "confirm is not supported for `upgrade --file`; the upload goes through the device web API",
+            )
+        confirmed = dict(validated)
+        confirmed["confirm_token"] = token
+        return confirmed
+
     def _execute_validated_call(self, validated):
         outcome = self.bridge.execute(
             validated["device_id"],
             command=validated["command"],
             timeout_sec=validated.get("timeout_sec"),
+            confirm_token=validated.get("confirm_token"),
         )
         outcome = self._augment_outcome_for_command(validated["command"], outcome)
         return outcome

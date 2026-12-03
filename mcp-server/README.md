@@ -350,6 +350,19 @@ Example `reboot` call:
 }
 ```
 
+### Confirming A Refused Call
+
+A device that supports it refuses a call that can cut the network or the management access, or cannot be undone (writing such a config root, `reboot`, `upgrade` with `source_type: "url"`, ...), the first time: the result has `ok: false`, `error.code` `"5"` (`Confirmation Required`), and `error.details` with what would happen (`consequence`) and a one-time token (`confirm.token`, valid for `confirm.expires_in` seconds). Show the consequence to the user, and only if the user explicitly agrees, call the same tool again with the very same arguments plus `confirm`:
+
+```json
+{
+  "device_id": "lab-ir624",
+  "confirm": "<error.details.confirm.token>"
+}
+```
+
+`config`, `tool`, `reboot`, and `upgrade` take `confirm`; it is refused for `upgrade` with `source_type: "file"`, which goes through the device web API and is not confirmed this way. Confirm only after the user agreed to the consequence. After a confirmed call, the device answered when the result is `ok: true`, `error.code` `"5"`, or `error.kind` `device_cli_error` (nothing stored but the roots in `error.details.applied`); `confirmed_command_too_long` was refused locally and not sent. Anything else (a timeout, a transport error, ...) may mean the call was carried out: check the device before calling it again.
+
 ## Resource Shape
 
 The server also exposes fixed read-only resources for each configured device. Resource URIs always include `device_id`, even when only one device is configured.

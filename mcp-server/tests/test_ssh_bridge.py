@@ -392,6 +392,61 @@ class SSHBridgeTest(unittest.TestCase):
         self.assertEqual(result["error"]["field"], "hostname")
         self.assertIsNone(result["response"])
 
+    def test_execute_keeps_device_error_details(self):
+        factory = FakeSessionFactory(
+            [
+                [
+                    {
+                        "exit_code": 5,
+                        "stdout": (
+                            b'{"ok":false,"error":{"code":"5","message":"Confirmation Required","status":428,'
+                            b'"roots":["system"],"consequence":"c","confirm":{"token":"tok","expires_in":300},"next":"n"}}\n'
+                        ),
+                        "stderr": b"",
+                        "timed_out": False,
+                    }
+                ]
+            ]
+        )
+
+        bridge = self._build_bridge(session_factory=factory, bootstrap_client=FakeBootstrapClient())
+        result = bridge.execute("device-a", command='config set system {"hostname":"x"}')
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"]["code"], "5")
+        self.assertEqual(result["error"]["message"], "Confirmation Required")
+        self.assertEqual(result["error"]["details"]["confirm"], {"token": "tok", "expires_in": 300})
+        self.assertEqual(result["error"]["details"]["next"], "n")
+        self.assertEqual(result["error"]["details"]["consequence"], "c")
+
+    def test_confirm_token_goes_on_the_wire_only(self):
+        factory = FakeSessionFactory(
+            [[{"exit_code": 0, "stdout": b'{"ok":true,"data":{"result":"ok"}}\n', "stderr": b"", "timed_out": False}]]
+        )
+        bridge = self._build_bridge(session_factory=factory, bootstrap_client=FakeBootstrapClient())
+        result = bridge.execute("device-a", command="reboot", confirm_token="tok")
+        self.assertEqual(factory.sessions[0].commands[0][0], "--confirm tok reboot")
+        self.assertEqual(result["command"], "reboot")
+        self.assertTrue(result["ok"])
+
+    def test_a_confirmed_command_too_long_for_the_device_is_not_sent(self):
+        factory = FakeSessionFactory([[]])
+        bridge = self._build_bridge(session_factory=factory, bootstrap_client=FakeBootstrapClient())
+        token = "a" * 32
+        prefix = len("--confirm ") + len(token) + 1
+        fits = "c" * (8190 - prefix)
+        too_long = "c" * (8191 - prefix)
+        result = bridge.execute("device-a", command=too_long, confirm_token=token)
+        self.assertEqual(result["error"]["kind"], "confirmed_command_too_long")
+        self.assertEqual(factory.sessions, [])
+        result = bridge.execute("device-a", command=fits, confirm_token=token)
+        self.assertNotEqual((result.get("error") or {}).get("kind"), "confirmed_command_too_long")
+        self.assertEqual(len(factory.sessions[0].commands[0][0]), 8190)
+
+    def test_exit_status_5_without_json_maps_to_the_device_code(self):
+        bridge = self._build_bridge(session_factory=FakeSessionFactory([[]]), bootstrap_client=FakeBootstrapClient())
+        self.assertEqual(bridge._error_code_from_exit_code(5), "5")
+
     def test_execute_maps_transport_timeout(self):
         factory = FakeSessionFactory(
             [

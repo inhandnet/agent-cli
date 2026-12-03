@@ -225,6 +225,18 @@ agent-mcp --config /path/to/devices.json
 | Change      | `config set`                            | Validate with `schema <root> --validation` first |
 | Destructive | `upgrade`, `reboot`                     | Use only with explicit approval                  |
 
+### Device-side confirmation
+
+Devices that support it refuse a command that can cut the network or the management access, or cannot be undone (writing such a config root, `reboot`, `upgrade --url`, ...), the first time: the result has `ok: false`, `error.code` `"5"` (exit code `5`), and `error.details` with what would happen (`consequence`) and a one-time token (`confirm.token`, valid for `confirm.expires_in` seconds). Show the consequence to the user, and only if the user explicitly agrees, run the very same invocation again with the token added, keeping its other global options (`--config`, `--device`, `--device-id`, ...) so that the same device gets it:
+
+```bash
+agent-cli config set system '{"hostname":"edge-a"}'
+# => exit code 5, {"ok":false,"error":{"code":"5","message":"Confirmation Required","details":{"consequence":"...","confirm":{"token":"<token>","expires_in":300},...}}}
+agent-cli --confirm <token> config set system '{"hostname":"edge-a"}'
+```
+
+Over MCP, pass the token as the `confirm` argument of the same tool call. `upgrade --file` goes through the device web API and is not confirmed this way.
+
 ## Transport Options
 
 `agent-cli` ships two transports backed by the same SSH bridge and command surface. Pick the one that matches your AI client:

@@ -15,9 +15,23 @@ import traceback
 from urllib.parse import quote, unquote, urlsplit
 
 try:
-    from .ssh_bridge import BootstrapError, ConfigError, DEFAULT_PROJECT_CONFIG_PATH, SSHBridge
+    from .ssh_bridge import (
+        CONFIRMABLE_COMMAND_NAMES,
+        BootstrapError,
+        ConfigError,
+        DEFAULT_PROJECT_CONFIG_PATH,
+        SSHBridge,
+        is_valid_confirm_token,
+    )
 except (ImportError, SystemError, ValueError):
-    from ssh_bridge import BootstrapError, ConfigError, DEFAULT_PROJECT_CONFIG_PATH, SSHBridge
+    from ssh_bridge import (
+        CONFIRMABLE_COMMAND_NAMES,
+        BootstrapError,
+        ConfigError,
+        DEFAULT_PROJECT_CONFIG_PATH,
+        SSHBridge,
+        is_valid_confirm_token,
+    )
 
 
 JSONRPC_VERSION = "2.0"
@@ -755,6 +769,8 @@ class ExternalCliMCPServer(object):
                 normalized["kind"] = error["kind"]
             if isinstance(error.get("field"), str) and error.get("field"):
                 normalized["field"] = error["field"]
+            if isinstance(error.get("details"), dict):
+                normalized["details"] = error["details"]
             public["error"] = normalized
 
         return public
@@ -924,7 +940,19 @@ class ExternalCliMCPServer(object):
             tool_spec = self._find_tool_spec(tool_name)
             if tool_spec is None:
                 raise JSONRPCError(ERR_INVALID_PARAMS, "Unknown tool")
+            confirm_token = None
+            if isinstance(arguments, dict) and "confirm" in arguments:
+                arguments = dict(arguments)
+                # null or "", as some clients send for every optional argument left
+                # out, is no token, on any tool; anything else is checked by
+                # _apply_confirm_token(), and only these tools take one
+                confirm_token = arguments.pop("confirm")
+                if confirm_token == "":
+                    confirm_token = None
+                if confirm_token is not None and tool_name not in CONFIRMABLE_COMMAND_NAMES:
+                    raise JSONRPCError(ERR_INVALID_PARAMS, "Unknown argument: confirm")
             validated = self._validate_tool_arguments(tool_spec, arguments)
+            validated = self._apply_confirm_token(validated, confirm_token)
         except JSONRPCError as exc:
             return self._error_response(request_id, exc)
 
@@ -995,6 +1023,58 @@ class ExternalCliMCPServer(object):
                 return spec
         return None
 
+    def _apply_confirm_token(self, validated, token):
+        """Send a validated command as the confirmed round of a two-step write.
+
+        The device answers a command that needs confirming (a write to a root that
+        carries the network or the management access, a reboot, an upgrade, ...)
+        with 428, exit code 5, and `error.details.confirm.token`. The same command
+        sent again with `--confirm <token>` in front of it is carried out.
+        """
+        if token is None:
+            return validated
+        if not is_valid_confirm_token(token):
+            raise JSONRPCError(
+                ERR_INVALID_PARAMS,
+                "confirm token must be the `confirm.token` value the device returned",
+            )
+        if validated.get("local_upgrade_file") is not None:
+            raise JSONRPCError(
+                ERR_INVALID_PARAMS,
+                "confirm is not supported for `upgrade` with `source_type` `file`; the upload goes through the "
+                "device web API, which does not ask to confirm it. Call it without `confirm`, after the user approved.",
+            )
+        confirmed = dict(validated)
+        confirmed["confirm_token"] = token
+        return confirmed
+
+    def _for_mcp_confirmation(self, outcome):
+        """Word the device's `next` for an MCP caller.
+
+        The device says to run the command again "with --confirm <token> in front of
+        it", right for its command line and for agent-cli. Over MCP the token is the
+        `confirm` argument. Only that phrase is changed; everything else the device
+        says (who to ask, staged files, ...) is kept as it wrote it.
+        """
+        error = outcome.get("error") if isinstance(outcome, dict) else None
+        details = error.get("details") if isinstance(error, dict) else None
+        if not isinstance(details, dict) or error.get("code") != "5" or not isinstance(details.get("next"), str):
+            return outcome
+        nxt = details["next"]
+        confirm = details.get("confirm")
+        token = confirm.get("token") if isinstance(confirm, dict) else None
+        if isinstance(token, str) and token:
+            nxt = nxt.replace(
+                "with --confirm {0} in front of it".format(token),
+                "with \"confirm\": \"{0}\" added to the very same arguments".format(token),
+            )
+        nxt = nxt.replace("without --confirm", "without the confirm argument")
+        if "--confirm" in nxt:
+            nxt += " Over MCP the token goes in the `confirm` argument, never in the subcommand."
+        details = dict(details, next=nxt)
+        error = dict(error, details=details)
+        return dict(outcome, error=error)
+
     def _execute_validated_call(self, validated):
         device_id = validated["device_id"]
         command = validated["command"]
@@ -1004,18 +1084,17 @@ class ExternalCliMCPServer(object):
             return self._execute_upgrade_file(validated)
 
         # Route cacheable list commands through the firmware-aware cache.
-        if command in self._CACHEABLE_LISTS:
+        if command in self._CACHEABLE_LISTS and validated.get("confirm_token") is None:
             return self._get_cached_list(device_id, command, timeout_sec=timeout_sec)
 
         # Execute non-cacheable commands directly.
-        return self._augment_outcome_for_command(
-            command,
-            self.bridge.execute(
-                device_id,
-                command=command,
-                timeout_sec=timeout_sec,
-            ),
+        outcome = self.bridge.execute(
+            device_id,
+            command=command,
+            timeout_sec=timeout_sec,
+            confirm_token=validated.get("confirm_token"),
         )
+        return self._augment_outcome_for_command(command, self._for_mcp_confirmation(outcome))
 
     def _validate_tool_arguments(self, tool_spec, arguments):
         if tool_spec["name"] == "status":
@@ -2085,6 +2164,21 @@ class ExternalCliMCPServer(object):
             if tool_spec["requires_subcommand"]:
                 required.append("subcommand")
         properties.update(tool_spec.get("input_properties", {}))
+        if tool_spec["name"] in CONFIRMABLE_COMMAND_NAMES:
+            properties["confirm"] = {
+                "type": ["string", "null"],
+                "description": (
+                    "Only to confirm a command the device refused with error code `\"5\"` (HTTP 428, "
+                    "`Confirmation Required`): the `error.details.confirm.token` value it returned. "
+                    "Tell the user what `error.details.consequence` says first, and only when the user agrees, "
+                    "call the same tool again with the very same arguments plus this one, within "
+                    "`expires_in` seconds. Never set it on a first attempt. After a confirmed call, the device "
+                    "answered when the result is `ok: true`, `error.code` `\"5\"`, or `error.kind` `device_cli_error` "
+                    "(nothing stored but the roots in `error.details.applied`); `confirmed_command_too_long` was "
+                    "refused locally and not sent. Anything else (a timeout, a transport error, ...) may mean "
+                    "the command was carried out: check the device state before calling or confirming it again."
+                ),
+            }
         required.extend(tool_spec.get("input_required", []))
 
         return {
@@ -2115,6 +2209,7 @@ class ExternalCliMCPServer(object):
                             "kind": {"type": "string"},
                             "message": {"type": "string"},
                             "field": {"type": ["string", "null"]},
+                            "details": {"type": "object"},
                         },
                         "required": ["code", "message"],
                         "additionalProperties": True,

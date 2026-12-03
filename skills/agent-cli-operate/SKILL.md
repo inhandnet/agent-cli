@@ -26,7 +26,7 @@ Use this skill **only** when the user explicitly requests:
 ## Route By Intent (use inline params first; open reference only when needed)
 
 - **Firmware upgrade**: requires `agent-cli-shared` first → resolve target version + official download URL via [../agent-cli-shared/references/firmware-release.md](../agent-cli-shared/references/firmware-release.md). Then execute: `agent-cli upgrade --url <https_url>` (CLI) or `{"source_type":"url","url":"<url>"}` (MCP). See [references/upgrade.md](references/upgrade.md) for full workflow (baseline snapshot → execute → wait for reconnect → verify `status basic`).
-- **Device reboot**: `agent-cli reboot` (CLI) or dedicated `reboot` MCP tool. Immediate impact — confirm explicitly. Wait up to 3 min for reconnect, retry every 15s. Verify with `status basic`. See [references/reboot.md](references/reboot.md).
+- **Device reboot**: `agent-cli reboot` (CLI) or dedicated `reboot` MCP tool. Immediate impact — confirm explicitly. The device may refuse it first with `error.code` `"5"`: confirm as in [../agent-cli-shared/references/error-recovery.md](../agent-cli-shared/references/error-recovery.md) section 8, and after a confirmed reboot do not run it again when the device gave no answer (it may be rebooting). Wait up to 3 min for reconnect, retry the connection (not the reboot) every 15s. Verify with `status basic`. See [references/reboot.md](references/reboot.md).
 - **Firmware version selection / changelog**: → `agent-cli-shared` (this skill only executes, does not look up)
 
 ## Hard Rules
