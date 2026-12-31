@@ -34,7 +34,7 @@ Each document covers one service/module, organized in the structure of "Log Patt
 
 | Module | Document | Typical Symptoms |
 |--------|----------|------------------|
-| redial2 | (TBD) | Modem dial failure, no redial on disconnect |
+| redial2 | Device note: `diag show cellular-troubleshooting` | Modem dial failure, no redial on disconnect |
 | ih_qmi | [ih_qmi.md](ih_qmi.md) | Modem QMI communication anomaly, QMAP config invalid, PDP dial/IP acquisition failure, network registration anomaly, DHCP subprocess anomaly, modem unresponsive timeout, proxy message send/receive failure |
 | mipc_wwan | [mipc_wwan.md](mipc_wwan.md) | WWAN data channel anomaly, modem crash/not ready, APN/PDP activation failure, 464-XLAT/NAT46 operation failure, IPv6 RS/RA socket error, Redial IPC communication failure, memory allocation failure |
 | sdwan | [sdwan.md](sdwan.md) | Multi-WAN link switch failure, AutoVPN config error, Cloud Connect VPN anomaly, IPC message send failure, uplink outage triggering reboot |

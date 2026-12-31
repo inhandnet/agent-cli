@@ -49,6 +49,8 @@ After that, you can use the saved device profile instead of repeating `--device`
 agent-cli status basic
 agent-cli config get system.hostname
 agent-cli schema system --validation
+agent-cli diag list
+agent-cli diag show cellular-troubleshooting
 ```
 
 If you do not want to save a config yet, inline device mode is still supported:

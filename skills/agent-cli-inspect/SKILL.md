@@ -20,11 +20,12 @@ Use this skill when the user intends to:
 ## Route By Intent (use inline params first; open reference only when needed)
 
 - **Runtime state, health, connectivity**: `status list` → discover keys. `status basic` → model + firmware version. `status cellular` → signal/registration/APN. `status wan` → uplink state. See [references/status.md](references/status.md) for full key list.
+- **Cloud connection**: `status system` → `cloud_status`. `connected` does not mean the user can see the device in their account; see [Cloud Connection](references/status.md#cloud-connection).
 - **Online/offline snapshot**: Use this skill for "is it online right now?" checks. If the user asks why it is offline, reports repeated disconnects, or wants fault investigation, switch to `agent-cli-device-diagnostics`.
-- **Logs, alarms, service output**: `log list` → discover services. `log <svc> --line N` → read last N lines. Common services: `redial` (cellular dial), `NetworkManager` (cloud MQTT), `lqm` (link probe), `syswatcher` (heartbeats), `firewall` (rules). See [references/log.md](references/log.md) for correlation and overflow handling. For log pattern interpretation, route to `agent-cli-device-diagnostics`.
+- **Logs, alarms, service output**: `log list` → discover services. `log <svc> --line N` → read last N lines; `log message <process> --line N` for the raw lines of one process where `log list` marks `message` with `by_process`, also when `log list` does not show it. Common services: `redial` (cellular dial), `NetworkManager` (cloud MQTT), `lqm` (link probe), `syswatcher` (heartbeats), `firewall` (rules). See [references/log.md](references/log.md) for correlation and overflow handling. For log pattern interpretation, route to `agent-cli-device-diagnostics`.
 - **Current firmware version**: `status basic` returns `model` and `firmware` fields. This skill only reads the installed version; for release notes, changelog, or upgrade decisions → switch to `agent-cli-shared`.
 - Config / schema questions → switch to `agent-cli-config`
-- Cellular diagnosis, active tools (ping/tcpdump/speedtest/iperf/traceroute) → switch to `agent-cli-device-diagnostics`
+- Cellular or cloud connection diagnosis, active tools (ping/tcpdump/speedtest/iperf/traceroute) → switch to `agent-cli-device-diagnostics`
 - Upgrade / reboot → switch to `agent-cli-operate`
 
 ## Working Rules

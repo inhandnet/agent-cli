@@ -39,7 +39,7 @@ For MCP, use the `tool` MCP tool with a `subcommand` string such as:
 {"subcommand":"ping {\"action\":\"start\",\"host\":\"8.8.8.8\"}"}
 ```
 
-The server prepends the wrapper name automatically. The full list of exposed MCP tool names (`status`, `config`, `log`, `schema`, `tool`, `upgrade`, `reboot`) and fixed resource URIs are documented in [transport-mcp.md](../../agent-cli-shared/references/transport-mcp.md).
+The server prepends the wrapper name automatically. The full list of exposed MCP tool names (`status`, `config`, `log`, `schema`, `diag`, `tool`, `upgrade`, `reboot`) and fixed resource URIs are documented in [transport-mcp.md](../../agent-cli-shared/references/transport-mcp.md).
 
 ## Output Shape
 

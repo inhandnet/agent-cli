@@ -6,9 +6,13 @@ Read [tool-contract.md](tool-contract.md) only when the exact MCP call shape mat
 
 For authoritative per-service log pattern interpretation (e.g., `redial2`, `lqm`, `NetworkManager` diagnostics), consult [model-reference/index.md](model-reference/index.md) when a model-specific diagnostic document exists for the current device model. The model-reference covers root-cause diagnosis for individual services; this document covers the end-to-end cellular troubleshooting flow.
 
+Read the device's own note first: `diag show cellular-troubleshooting` (see [SKILL.md](../SKILL.md)).
+
 ## Step 1: Status Gate
 
-1. Start with `status cellular` only.
+1. Start with `status cellular` only. Its shape depends on the firmware:
+   - `modem_info` with `status` and `link_mode` beside it: use the field paths below as they are.
+   - `modem_info_v2` (e.g. ODU12): find the entry of `modem_info_v2.sim_info[]` whose `sim` equals `modem_info_v2.data_sim`. `status`, `link_mode`, `uptime`, `level`, `dbm`, `network`, `operator` and `reg_status` are in that entry, the other radio values in its `cell_info[]`, APN and IP in its `pdn_info[]`. `reg_status` is text there, such as `Searching`.
 2. If `status = up`, treat the cellular link as healthy only when all of the following are true:
    - `modem_info.level >= 2`
    - `modem_info.sinr` or `ss_sinr >= 3dB`, or the field is empty
@@ -25,8 +29,9 @@ For authoritative per-service log pattern interpretation (e.g., `redial2`, `lqm`
 
 1. Fetch these in parallel as needed:
    - `config get cellular`
-   - `log redial --line 1000`
+   - `log message redial --line 1000`, or `log redial --line 1000` when `log list` shows a `redial` service
 2. If 1000 lines do not contain the CONFIGURE phase markers `sim1 received event COMPLETED at state CONFIGURE` or `detecting modem serving cell info`, continue with the log window you have. Do not block on reaching the startup phase when the device is stuck looping in NETSEARCH.
+3. Skip the routine AT polling lines (such as `send to modem` / `modem response`) when judging stability. They make up most of the redial log while the link is healthy, so a busy log is not a sign of an unstable link.
 
 ## Field Guide
 
@@ -128,6 +133,28 @@ Locate where activation fails and report the specific failure to the user.
 If all checks above pass but the device still cannot connect, tell the user to export the device diagnostic log and contact technical support.
 
 ## Scenario 2: Frequent Disconnection
+
+### 2.0 Did the link really drop?
+
+Judge the data SIM. Another SIM that keeps searching fills the log without affecting the link, so ignore the polling and registration lines of the other SIMs (`sim1`, `sim2`, `esim`).
+
+First see whether both SIMs are online at once: `modem_info_v2.dsds` is true, or older firmware lists two entries in `sim_info` without that field.
+
+**Both SIMs online**: each SIM keeps its own session, so a long `uptime` does not prove that the link stayed up. The data may have moved from one SIM to the other in between. This holds even if the device note says that a switch resets `uptime`.
+
+- `Switching SIM` in the redial log is an interruption at the time of that line, and so is any redial of the data SIM.
+- `data_sim` is not the SIM that `main_sim` in `config get cellular` names: a switch happened since the device booted, even when the log does not show it.
+- Otherwise answer only for the period the log lines cover. For any earlier time, including one the user names, say that a switch cannot be ruled out. Never answer that cellular did not drop.
+
+**One SIM online**: go by `uptime` while `status` is `up`, the length of the current dial-up session.
+
+- The link has not been redialed since that moment. If a second reading is smaller, or the session began after a drop the user reports, it was redialed. First compare with `uptime` in `status system`: a session that began right after the device booted means the whole device restarted, which is not a cellular drop.
+- `Switching SIM`, `restart cellular by sdwan`, `go to startup` or `was deactivated` for the data SIM support this. The wording depends on the firmware.
+- With no sign of a redial, answer "no drop since <session start>", and say that earlier drops cannot be seen.
+
+An interruption before the period the user asks about is not a current fault.
+
+For `detect_fail`, or `up` alternating with it, continue with 2.1: a failed link probe is not a drop by itself, but the device may redial or switch the SIM because of it, so check `uptime` and the redial log.
 
 ### 2.1 Link probe failure triggering redial
 

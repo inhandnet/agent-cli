@@ -849,6 +849,7 @@ class RouterCli(object):
             "config": self._render_config_help,
             "log": self._render_log_help,
             "schema": self._render_schema_help,
+            "diag": self._render_diag_help,
             "tool": self._render_tool_help,
             "upgrade": self._render_upgrade_help,
             "reboot": self._render_reboot_help,
@@ -1534,6 +1535,9 @@ class RouterCli(object):
         if options.command_name == "schema":
             arguments["subcommand"] = _join_required_args(options.command_args)
             return server._validate_schema_arguments(arguments)
+        if options.command_name == "diag":
+            arguments["subcommand"] = _join_required_args(options.command_args)
+            return server._validate_diag_arguments(arguments)
         if options.command_name == "tool":
             arguments["subcommand"] = _join_required_args(options.command_args)
             return server._validate_tool_wrapper_arguments(arguments)
@@ -2034,6 +2038,7 @@ class RouterCli(object):
               config <subcommand>       Discover config roots, read one key, or write one root payload
               log [<service>]           Read default logs, list services, or read one service with --line
               schema <subcommand>       List schema roots, read one root schema, or show validation rules
+              diag <subcommand>         List the troubleshooting notes on the device, or read one
               tool <subcommand>         List tools or run <tool_name> <json_payload>
               upgrade --url <url>       Ask the device to download firmware from an HTTP(S) URL
               upgrade --file <path>     Upload a Windows local firmware file through the local API tunnel
@@ -2070,7 +2075,7 @@ class RouterCli(object):
               was carried out: check the device before running or confirming it again.
 
             Topics:
-              auth, status, config, log, schema, tool, upgrade, reboot
+              auth, status, config, log, schema, diag, tool, upgrade, reboot
             """
         ).replace("{confirmable}", "/".join(CONFIRMABLE_COMMAND_NAMES))
 
@@ -2154,16 +2159,19 @@ class RouterCli(object):
               agent-cli log --line <count>
               agent-cli log list
               agent-cli log <service> [--line <count>]
+              agent-cli log message <process> [--line <count>]
 
             Behavior:
               With no service, `log` reads the default `message` log.
               `log list` returns the available services.
+              `log message <process>` reads one process where `log list` marks `message` with `by_process`.
               `--line` can be used with the default `message` log or with one named service.
 
             Examples:
               agent-cli log
               agent-cli log --line 200
               agent-cli log NetworkManager --line 100
+              agent-cli log message redial --line 1000
             """
         )
 
@@ -2184,6 +2192,24 @@ class RouterCli(object):
               agent-cli schema list
               agent-cli schema cellular
               agent-cli schema system --validation
+            """
+        )
+
+    def _render_diag_help(self):
+        return textwrap.dedent(
+            """\
+            Usage:
+              agent-cli diag list
+              agent-cli diag show <name>
+
+            Behavior:
+              `diag list` returns the troubleshooting notes shipped in the device firmware, with descriptions.
+              `diag show <name>` reads one note. The notes match the firmware running on the device.
+              Firmware without these notes answers with an error.
+
+            Examples:
+              agent-cli diag list
+              agent-cli diag show cellular-troubleshooting
             """
         )
 
@@ -2250,6 +2276,7 @@ class RouterCli(object):
             "config": "config list",
             "log": "log list",
             "schema": "schema list",
+            "diag": "diag list",
             "tool": "tool list",
         }
         command = list_commands.get(domain)
@@ -2294,6 +2321,7 @@ class RouterCli(object):
             "config": "config_keys",
             "log": "services",
             "schema": "schemas",
+            "diag": "notes",
             "tool": "tools",
         }
         items = result.get(key_map[domain])
@@ -2410,7 +2438,7 @@ def parse_args(argv):
     help_parser.add_argument("-h", "--help", action="store_true", dest="_ignored_help", help=argparse.SUPPRESS)
     help_parser.add_argument("domain", nargs="?", default=None)
 
-    for name in ("status", "config", "log", "schema", "tool"):
+    for name in ("status", "config", "log", "schema", "diag", "tool"):
         command_parser = subparsers.add_parser(name, add_help=False)
         command_parser.add_argument("-h", "--help", action="store_true", dest="_ignored_help", help=argparse.SUPPRESS)
         command_parser.add_argument("command_args", nargs=argparse.REMAINDER)

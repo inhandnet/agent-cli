@@ -24,7 +24,7 @@ Use this skill **only** when the task involves:
 For routine tasks, route to the appropriate skill:
 - Status / logs → `agent-cli-inspect`
 - Config / schema / validation → `agent-cli-config`
-- Cellular / ping / tcpdump / speedtest → `agent-cli-device-diagnostics`
+- Cellular / cloud connection faults / ping / tcpdump / speedtest → `agent-cli-device-diagnostics`
 - Firmware release lookup / changelog / version selection before execution → `agent-cli-shared`
 - Upgrade execution / reboot execution → `agent-cli-operate`
 
@@ -41,7 +41,7 @@ This skill is a **dependency**, not a router or default entry point.
 ## Route By Intent (use inline params first; open reference only when needed)
 
 - **Auth / bootstrap**: `agent-cli auth [--device-ip <ip> --name <id>]`. Prompts for device IP, SSH port, web login user/password, and device name if no flags. Manage saved devices with `agent-cli auth list` and `agent-cli auth remove <name>` (or `--all`). For full global options (`--config`, `--runtime-dir`, `--timeout-sec`, `--takeover`, `--overwrite`) see [references/transport-cli.md](references/transport-cli.md).
-- **Transport choice**: Prefer MCP when available (structured read-only: `status`, `config`, `log`, `schema`, `tool`, `upgrade`, `reboot`). Fall back to CLI when MCP unavailable or for auth/bootstrap. MCP fixed resource URIs: `device://<device_id>/status/basic` etc. See [references/transport-mcp.md](references/transport-mcp.md).
+- **Transport choice**: Prefer MCP when available (structured read-only: `status`, `config`, `log`, `schema`, `diag`, `tool`, `upgrade`, `reboot`). Fall back to CLI when MCP unavailable or for auth/bootstrap. MCP fixed resource URIs: `device://<device_id>/status/basic` etc. See [references/transport-mcp.md](references/transport-mcp.md).
 - **Device selection**: `device_id` required when multiple devices. Omit when exactly one. Never invent `default`.
 - **Safety / approval**: Read-only by default. Explicit approval before `config set`, `upgrade`, `reboot`. Hard stops on unknown device_id / root / payload. See [references/safety.md](references/safety.md) for full gates.
 - **Error recovery**: Match failure to category in [references/error-recovery.md](references/error-recovery.md). One retry for transient errors. Escalate, don't loop. Terminal results are final.

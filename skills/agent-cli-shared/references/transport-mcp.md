@@ -11,6 +11,7 @@ status
 config
 log
 schema
+diag
 tool
 upgrade
 reboot
@@ -30,15 +31,17 @@ These tools take a `subcommand` string:
 - `config`
 - `log`
 - `schema`
+- `diag`
 - `tool`
 
-Examples of the underlying intent:
+Leave the tool name out of `subcommand`; the server adds it. Examples, by tool:
 
-```json
-{"subcommand":"status list"}
-{"subcommand":"config get system.hostname"}
-{"subcommand":"schema system --validation"}
-{"subcommand":"tool speedtest {\"action\":\"servers\"}"}
+```text
+status  {"subcommand":"list"}
+config  {"subcommand":"get system.hostname"}
+schema  {"subcommand":"system --validation"}
+diag    {"subcommand":"show cellular-troubleshooting"}
+tool    {"subcommand":"speedtest {\"action\":\"servers\"}"}
 ```
 
 ## Dedicated Mutating Tools

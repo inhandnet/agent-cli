@@ -5,5 +5,5 @@
 #   that the runtime resolves to the corresponding SKILL.md content.
 interface:
   display_name: "Agent CLI Device Diagnostics"
-  short_description: "Diagnose cellular and active network tools"
-  default_prompt: "Use $agent-cli-device-diagnostics for cellular diagnosis, symptom-driven network troubleshooting, or active diagnostic tool work on this device."
+  short_description: "Diagnose cellular, cloud connection, and active network tools"
+  default_prompt: "Use $agent-cli-device-diagnostics for cellular or cloud connection diagnosis, symptom-driven network troubleshooting, or active diagnostic tool work on this device."

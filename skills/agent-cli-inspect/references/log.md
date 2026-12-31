@@ -34,10 +34,23 @@ agent-cli log --line 200              # Last 200 lines
 
 ### Named service
 
+Only for the names that `log list` shows:
+
 ```bash
 agent-cli log NetworkManager --line 100
 {"subcommand":"NetworkManager --line 100"}
 ```
+
+### One process of the default log
+
+When `log list` marks `message` with `"by_process": true`, read the raw lines of one process from the default log. Use it for a process that is not listed as a service (typically `redial`, `NetworkManager`, `firewall`), and for a service whose `content` is `signals`, which returns no raw lines by itself:
+
+```bash
+agent-cli log message redial --line 1000
+{"subcommand":"message redial --line 1000"}
+```
+
+An empty result can also mean that the process name is wrong.
 
 ### Incremental reading
 
@@ -78,4 +91,5 @@ Logs from different services share the same timestamp format. To correlate:
 
 - Do not invent service names. Use `log list` first when unsure.
 - Prefer logs as supporting evidence, not as a substitute for schema or config inspection.
-- For log pattern interpretation (matching error messages to root causes and solutions), route to `agent-cli-device-diagnostics` → `model-reference/index.md`.
+- The volume of a log is not evidence of a fault. Most `redial` lines are routine AT polling.
+- For log pattern interpretation (matching error messages to root causes and solutions), route to `agent-cli-device-diagnostics`.
