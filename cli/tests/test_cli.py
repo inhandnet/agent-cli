@@ -347,7 +347,7 @@ class RouterCliTests(unittest.TestCase):
         self.assertIn("tool <subcommand>", output)
         self.assertIn("`pass=` is visible in process arguments", output)
         self.assertIn("Topics:", output)
-        self.assertIn("auth, status, config, log, schema, tool, upgrade, reboot", output)
+        self.assertIn("auth, status, config, log, schema, diag, tool, upgrade, reboot", output)
         self.assertNotIn("__sessiond", output)
 
     def test_dash_h_uses_same_output_as_help_command(self):
@@ -438,6 +438,33 @@ class RouterCliTests(unittest.TestCase):
         self.assertIn("schema <root> --validation", output)
         self.assertIn("nested paths such as `system.hostname` are not supported", output)
         self.assertIn("agent-cli schema system --validation", output)
+
+    def test_diag_help_describes_list_and_show(self):
+        exit_code = self.app.run(["help", "diag"])
+
+        self.assertEqual(exit_code, 0)
+        output = self.stdout.getvalue()
+        self.assertIn("agent-cli diag list", output)
+        self.assertIn("agent-cli diag show <name>", output)
+
+    def test_diag_sends_list_and_show_to_the_device(self):
+        public_outcome = {"ok": True, "device_id": "lab-a", "command": "x", "data": {}, "stderr": None, "error": None}
+        for argv in (["diag", "list"], ["diag", "show", "cellular-troubleshooting"]):
+            with mock.patch.object(self.app, "_open_bridge", return_value=FakeBridge()):
+                with mock.patch.object(self.app, "_execute_validated_via_session", return_value=public_outcome) as session_mock:
+                    self.assertEqual(self.app.run(argv), 0, argv)
+            self.assertEqual(session_mock.call_args[0][2]["command"], " ".join(argv))
+
+    def test_diag_help_lists_the_notes_of_the_device(self):
+        data = {"result": {"notes": [{"name": "wan-troubleshooting", "description": "WAN"}], "truncated": False}}
+        self.assertEqual(self.app._format_dynamic_list("diag", data), "Available diag:\n  wan-troubleshooting: WAN\n")
+
+    def test_diag_refuses_other_subcommands(self):
+        for argv in (["diag"], ["diag", "list", "x"], ["diag", "show"], ["diag", "show", "a", "b"], ["diag", "run"]):
+            with mock.patch.object(self.app, "_open_bridge", return_value=FakeBridge()):
+                with mock.patch.object(self.app, "_execute_validated_via_session") as session_mock:
+                    self.assertEqual(self.app.run(argv), 4, argv)
+            session_mock.assert_not_called()
 
     def test_tool_help_lists_known_tools_and_examples(self):
         exit_code = self.app.run(["help", "tool"])
@@ -986,7 +1013,7 @@ class RouterCliTests(unittest.TestCase):
         self.assertEqual(self.app._exit_code_from_error_code("5"), 5)
 
     def test_confirm_option_is_refused_for_read_only_commands(self):
-        for argv in (["status", "basic"], ["log"], ["schema", "list"]):
+        for argv in (["status", "basic"], ["log"], ["schema", "list"], ["diag", "list"]):
             with mock.patch.object(self.app, "_open_bridge", return_value=FakeBridge()):
                 with mock.patch.object(self.app, "_execute_validated_via_session") as session_mock:
                     self.assertEqual(self.app.run(["--confirm", "tok"] + argv), 4, argv)

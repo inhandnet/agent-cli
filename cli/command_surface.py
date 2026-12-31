@@ -78,6 +78,10 @@ TOOL_SPECS = [
         "requires_subcommand": True,
     },
     {
+        "name": "diag",
+        "requires_subcommand": True,
+    },
+    {
         "name": "upgrade",
         "requires_subcommand": False,
     },
@@ -292,6 +296,17 @@ class CommandSurface(object):
             )
 
         return validated
+
+    def _validate_diag_arguments(self, arguments):
+        validated = self._validate_category_tool_arguments(self._find_tool_spec("diag"), arguments)
+        parts = validated["command"].split()[1:]
+
+        if parts == ["list"] or (len(parts) == 2 and parts[0] == "show"):
+            return validated
+        raise JSONRPCError(
+            ERR_INVALID_PARAMS,
+            "diag subcommand must be `list` or `show <name>`; use `diag list` to discover note names",
+        )
 
     def _validate_upgrade_arguments(self, arguments):
         if not isinstance(arguments, dict):

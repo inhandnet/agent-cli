@@ -6,7 +6,7 @@ The published package also includes a companion CLI, `agent-cli-skills`, for cop
 
 ## What It Does
 
-- Exposes seven MCP tools: `status`, `config`, `log`, `schema`, `tool`, `upgrade`, `reboot`
+- Exposes eight MCP tools: `status`, `config`, `log`, `schema`, `diag`, `tool`, `upgrade`, `reboot`
 - Exposes fixed read-only MCP resources per configured device for status and discovery data
 - Connects to a configured device over SSH using OpenSSH
 - Keeps a persistent SSH stdio session per configured device
@@ -244,6 +244,7 @@ status
 config
 log
 schema
+diag
 tool
 upgrade
 reboot
@@ -285,6 +286,15 @@ Example `log` call:
 {
   "device_id": "lab-ir624",
   "subcommand": "agent --line 200"
+}
+```
+
+Example `diag` call:
+
+```json
+{
+  "device_id": "lab-ir624",
+  "subcommand": "show cellular-troubleshooting"
 }
 ```
 

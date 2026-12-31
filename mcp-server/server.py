@@ -162,12 +162,13 @@ TOOL_SPECS = [
             "Preferred workflow:\n"
             "1. Discover available log services with `log list`.\n"
             "2. Read the default syslog-backed `message` log with `log`, or read a specific service with `log <service> --line <count>`.\n"
-            "3. When `--line` is omitted, `log` defaults to 250 lines.\n"
+            "3. Where `log list` marks `message` with `by_process`, read the raw lines of one process with `log message <process> --line <count>`.\n"
+            "4. When `--line` is omitted, `log` defaults to 250 lines.\n"
             "Do not invent service names. Use `log list` first."
         ),
         "requires_subcommand": False,
         "accepts_subcommand": True,
-        "subcommand_description": "Optional suffix appended after `log`; omit it for the default `message` log, or use `list` or `<service> --line <count>`.",
+        "subcommand_description": "Optional suffix appended after `log`; omit it for the default `message` log, or use `list`, `<service> --line <count>`, or `message <process> --line <count>`.",
         "annotations": READ_ONLY_TOOL_ANNOTATIONS,
     },
     {
@@ -187,6 +188,22 @@ TOOL_SPECS = [
         ),
         "requires_subcommand": True,
         "subcommand_description": "Suffix appended after `schema`, such as `list`, `wan`, `cellular`, `signal_history_info`, or `wan --validation`.",
+        "annotations": READ_ONLY_TOOL_ANNOTATIONS,
+    },
+    {
+        "name": "diag",
+        "title": "Troubleshooting Notes",
+        "description": (
+            "Run `diag <subcommand>` on the remote agent_cli entrypoint. This is a read-only tool for reading the "
+            "troubleshooting notes shipped in the device firmware.\n\n"
+            "Preferred workflow:\n"
+            "1. Before interpreting the status or logs behind a reported fault, list the notes with `diag list`.\n"
+            "2. Read the one that matches the symptom with `diag show <name>`.\n"
+            "The notes match the firmware running on the device, so they take precedence over general knowledge about "
+            "field names and log patterns. Firmware without these notes answers with an error."
+        ),
+        "requires_subcommand": True,
+        "subcommand_description": "Suffix appended after `diag`: `list`, or `show <name>` such as `show cellular-troubleshooting`.",
         "annotations": READ_ONLY_TOOL_ANNOTATIONS,
     },
     {
@@ -608,6 +625,7 @@ class ExternalCliMCPServer(object):
         "config list",
         "log list",
         "schema list",
+        "diag list",
         "tool list",
     }
 
@@ -918,6 +936,7 @@ class ExternalCliMCPServer(object):
                 "- `schema`: inspect unified resource schemas and validation constraints\n"
                 "- `config`: read or apply configuration changes\n"
                 "- `log`: inspect service logs\n"
+                "- `diag`: read the device's own troubleshooting notes before diagnosing a fault\n"
                 "- `tool`: run diagnostics such as ping, traceroute, tcpdump, iperf, and speedtest\n"
                 "- `upgrade`: install firmware\n"
                 "- `reboot`: reboot the device"
@@ -1107,6 +1126,8 @@ class ExternalCliMCPServer(object):
             return self._validate_tool_wrapper_arguments(arguments)
         if tool_spec["name"] == "schema":
             return self._validate_schema_arguments(arguments)
+        if tool_spec["name"] == "diag":
+            return self._validate_diag_arguments(arguments)
         return self._validate_category_tool_arguments(tool_spec, arguments)
 
     def _validate_status_arguments(self, arguments):
@@ -1204,6 +1225,17 @@ class ExternalCliMCPServer(object):
             )
 
         return validated
+
+    def _validate_diag_arguments(self, arguments):
+        validated = self._validate_category_tool_arguments(self._find_tool_spec("diag"), arguments)
+        parts = validated["command"].split()[1:]
+
+        if parts == ["list"] or (len(parts) == 2 and parts[0] == "show"):
+            return validated
+        raise JSONRPCError(
+            ERR_INVALID_PARAMS,
+            "diag subcommand must be `list` or `show <name>`; use `diag list` to discover note names",
+        )
 
     def _validate_upgrade_arguments(self, arguments):
         if not isinstance(arguments, dict):

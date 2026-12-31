@@ -5,7 +5,7 @@ These rules apply across every `agent-cli-*` skill.
 ## Default Mode
 
 - Stay read-only unless the user explicitly asks for a change.
-- Treat `status`, `log`, and `schema` as safe read-only operations.
+- Treat `status`, `log`, `schema`, and `diag` as safe read-only operations.
 
 ## Actions Requiring Explicit Approval
 

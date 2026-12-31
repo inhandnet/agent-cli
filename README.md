@@ -24,6 +24,7 @@ Host-side tooling that exposes a remote device's `agent_cli` service over SSH â€
 | `config`  | `config get` reads the running config; `config set` applies a root-level payload   |
 | `log`     | Tail the default `message` log or read a named service log                         |
 | `schema`  | List schema roots, fetch one root, or return validation rules for `config set`     |
+| `diag`    | List or read the troubleshooting notes shipped in the device firmware              |
 | `tool`    | Network diagnostics: `ping`, `traceroute`, `tcpdump`, `iperf`, `speedtest`         |
 | `upgrade` | Firmware upgrade from URL or via local file upload                                 |
 | `reboot`  | Immediate device reboot                                                            |
@@ -159,7 +160,7 @@ Skills are Claude Code playbooks that drive `agent-cli` (or `agent-mcp`) on your
 | `agent-cli-shared`             | Shared prompts, device selection, error recovery, transport auto-detection             |
 | `agent-cli-inspect`            | Read-only inspection: status, config, log tailing                                       |
 | `agent-cli-config`             | Schema-aware configuration changes with `config set` preflight                          |
-| `agent-cli-device-diagnostics` | Network diagnostics workflows (`ping`, `traceroute`, `tcpdump`, `iperf`, `speedtest`)   |
+| `agent-cli-device-diagnostics` | Cellular, cloud connection, and network diagnostics (`ping`, `traceroute`, `tcpdump`, `iperf`, `speedtest`) |
 | `agent-cli-operate`            | Firmware upgrade and reboot (destructive â€” requires explicit human approval)            |
 
 Each skill ships transport references for both [CLI](skills/agent-cli-shared/references/transport-cli.md) and [MCP](skills/agent-cli-shared/references/transport-mcp.md), and selects the one available in the current environment.
@@ -212,6 +213,7 @@ agent-mcp --config /path/to/devices.json
 | `config`  | `config get` is read-only; `config set` applies root-level payloads |
 | `log`     | Reads the default `message` log or a named service                  |
 | `schema`  | Lists schema roots, reads one root, or returns validation rules     |
+| `diag`    | Lists or reads the troubleshooting notes shipped in the firmware    |
 | `tool`    | Diagnostics: `ping`, `traceroute`, `tcpdump`, `iperf`, `speedtest`  |
 | `upgrade` | Firmware upgrade from URL or local file upload                      |
 | `reboot`  | Immediate device reboot                                             |
@@ -220,7 +222,7 @@ agent-mcp --config /path/to/devices.json
 
 | Level       | Operations                              | Notes                                            |
 | ----------- | --------------------------------------- | ------------------------------------------------ |
-| Read-only   | `status`, `config get`, `log`, `schema` | Always safe                                      |
+| Read-only   | `status`, `config get`, `log`, `schema`, `diag` | Always safe                              |
 | Diagnostic  | `tool`                                  | May consume bandwidth or CPU                     |
 | Change      | `config set`                            | Validate with `schema <root> --validation` first |
 | Destructive | `upgrade`, `reboot`                     | Use only with explicit approval                  |

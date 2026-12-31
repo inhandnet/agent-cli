@@ -835,6 +835,68 @@ class ExternalCliMCPServerTest(unittest.TestCase):
         schemas = response["result"]["structuredContent"]["data"]["result"]["schemas"]
         self.assertEqual([item["key"] for item in schemas], ["cellular", "signal_history_info"])
 
+    def _call_diag(self, subcommand):
+        return self.server.process_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "diag", "arguments": {"device_id": "device-a", "subcommand": subcommand}},
+            }
+        )
+
+    def test_diag_show_executes_bridge_and_returns_the_note(self):
+        def responder(call):
+            if call["command"] == "diag show cellular-troubleshooting":
+                return self.bridge.ok_result(
+                    call["device_id"],
+                    call["command"],
+                    {"status": 200, "result": {"name": "cellular-troubleshooting", "lines": ["x"], "truncated": False}},
+                )
+            return None
+
+        self.bridge = FakeBridge(responder=responder)
+        self.server = ExternalCliMCPServer(self.bridge)
+        self._initialize_server()
+
+        outcome = self._call_diag("show cellular-troubleshooting")["result"]["structuredContent"]
+        self.assertEqual([call["command"] for call in self.bridge.calls], ["diag show cellular-troubleshooting"])
+        self.assertEqual(outcome["data"]["result"]["lines"], ["x"])
+
+    def test_diag_list_is_cached_but_its_error_is_not(self):
+        firmware = {"data": "V1"}
+
+        def responder(call):
+            if call["command"] == "status basic":
+                return self.bridge.ok_result(
+                    call["device_id"], call["command"], {"status": 200, "result": {"firmware": firmware["data"]}}
+                )
+            if firmware["data"] == "V1":
+                outcome = self.bridge.ok_result(call["device_id"], call["command"], None)
+                outcome.update(ok=False, error={"code": "2", "message": "Not Found"})
+                return outcome
+            return self.bridge.ok_result(
+                call["device_id"], call["command"], {"status": 200, "result": {"notes": [], "truncated": False}}
+            )
+
+        self.bridge = FakeBridge(responder=responder)
+        self.server = ExternalCliMCPServer(self.bridge)
+        self._initialize_server()
+
+        for version, sent in (("V1", 2), ("V2", 1)):
+            firmware["data"] = version
+            del self.bridge.calls[:]
+            for _ in range(2):
+                outcome = self._call_diag("list")["result"]["structuredContent"]
+                self.assertEqual(outcome["ok"], version == "V2")
+            self.assertEqual([call["command"] for call in self.bridge.calls].count("diag list"), sent, version)
+
+    def test_diag_refuses_other_subcommands(self):
+        self._initialize_server()
+        for subcommand in ("list x", "show", "show a b", "run"):
+            self.assertEqual(self._call_diag(subcommand)["error"]["code"], -32602, subcommand)
+        self.assertEqual(self.bridge.calls, [])
+
     def test_schema_cellular_executes_bridge_and_returns_unified_schema(self):
         def responder(call):
             if call["command"] == "schema cellular":
